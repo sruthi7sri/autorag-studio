@@ -38,7 +38,7 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'rest_framework', # 3rd party
-    'agents', #local app
+    'agents.apps.AgentsConfig', #local app
 ]
 
 MIDDLEWARE = [
