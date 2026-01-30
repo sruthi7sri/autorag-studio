@@ -16,15 +16,15 @@ class AgentAdmin(admin.ModelAdmin):
     search_fields = ("name", "owner__username", "org_id")
 
 
-@admin.register(Document)
-class DocumentAdmin(admin.ModelAdmin):
-    list_display = ("title", "owner", "agent", "source", "status", "classification", "size_bytes", "created_at")
-    list_filter = ("source", "status", "classification")
-    search_fields = ("title", "source_uri", "content_hash", "owner__username")
-
-
 @admin.register(QueryLog)
 class QueryLogAdmin(admin.ModelAdmin):
     list_display = ("agent", "owner", "model", "latency_ms", "is_sensitive", "created_at")
     list_filter = ("is_sensitive", "model")
     search_fields = ("agent__name", "owner__username", "trace_id")
+
+@admin.register(Document)
+class DocumentAdmin(admin.ModelAdmin):
+    list_display = ("title", "owner", "agent", "status", "classification", "size_bytes", "created_at")
+    list_filter = ("status", "classification", "source")
+    search_fields = ("title", "source_uri", "content_hash", "owner__username")
+    readonly_fields = ("content_hash", "source_uri", "size_bytes", "mime_type", "created_at", "updated_at")
