@@ -9,8 +9,7 @@ from .serializers import AgentSerializer
 def health_check(request):
     return Response({
         "status": "ok",
-        "service": "control-plane",
-        "message": "AutoRAG control plane is running"
+        "service": "control-plane"
     })
 
 @api_view(["GET", "POST"])

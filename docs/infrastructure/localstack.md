@@ -7,7 +7,7 @@ LocalStack provides a local emulator for many AWS services so you can develop an
 - **Lambda**: serverless function management and invocation APIs.
 - **IAM**: basic identity and access management APIs used by tools that create roles/policies.
 
-## What LocalStack does **not** simulate
+## What LocalStack does  **not**  simulate
 LocalStack is not a full AWS cloud environment. Key limitations include:
 
 - **Not a real AWS account**: no actual AWS billing, quotas, or account-level settings.
