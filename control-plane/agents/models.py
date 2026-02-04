@@ -222,6 +222,9 @@ class Document(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    file = models.FileField(upload_to="documents/", blank=True, null=True)
+
+
     class Meta:
         indexes = [
             models.Index(fields=["owner", "created_at"]),

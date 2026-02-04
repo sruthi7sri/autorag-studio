@@ -32,3 +32,9 @@ staticfiles/
 .DS_Store
 .vscode/
 .idea/
+
+# Django uploads
+control-plane/media/
+
+# SQLite
+control-plane/db.sqlite3
