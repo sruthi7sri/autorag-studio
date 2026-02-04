@@ -38,3 +38,7 @@ control-plane/media/
 
 # SQLite
 control-plane/db.sqlite3
+
+#Local development data
+localstack-data/
+n8n-data/
