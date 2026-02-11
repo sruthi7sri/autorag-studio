@@ -1,56 +1,32 @@
 import uuid
+import secrets
+import hashlib
+
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 
 # -----------------------------
 # User extension
 # -----------------------------
 class UserProfile(models.Model):
-    """
-    Extends Django's built-in User without replacing auth.
-    WHY: keeps auth stable, adds platform-specific metadata.
-    """
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
         related_name="profile",
     )
 
-    org_id = models.CharField(
-        max_length=64,
-        blank=True,
-        null=True,
-        db_index=True,
-        help_text="Future org/tenant identifier (optional for now).",
-    )
-
-    role = models.CharField(
-        max_length=32,
-        default="analyst",
-        help_text="RBAC role (admin/operator/analyst).",
-    )
-
-    is_platform_admin = models.BooleanField(
-        default=False,
-        help_text="Extra privileges for internal ops staff.",
-    )
-
-    mfa_enabled = models.BooleanField(
-        default=False,
-        help_text="Security posture flag (future integration).",
-    )
-
-    last_login_ip = models.GenericIPAddressField(
-        blank=True,
-        null=True,
-        help_text="Audit/anomaly detection for privileged accounts.",
-    )
+    org_id = models.CharField(max_length=64, blank=True, null=True, db_index=True)
+    role = models.CharField(max_length=32, default="analyst")
+    is_platform_admin = models.BooleanField(default=False)
+    mfa_enabled = models.BooleanField(default=False)
+    last_login_ip = models.GenericIPAddressField(blank=True, null=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
-    def __str__(self) -> str:
+    def __str__(self):
         return f"Profile({self.user.username})"
 
 
@@ -58,9 +34,7 @@ class UserProfile(models.Model):
 # Agent
 # -----------------------------
 class Agent(models.Model):
-    """
-    Agent = logical AI unit (tenant scoped).
-    """
+
     class Visibility(models.TextChoices):
         PRIVATE = "private", "Private"
         TEAM = "team", "Team"
@@ -82,41 +56,33 @@ class Agent(models.Model):
         related_name="agents",
     )
 
-    org_id = models.CharField(
-        max_length=64,
-        blank=True,
-        null=True,
-        db_index=True,
-        help_text="Optional org scope for future multi-tenant org support.",
-    )
-
+    org_id = models.CharField(max_length=64, blank=True, null=True, db_index=True)
     is_active = models.BooleanField(default=True)
 
     visibility = models.CharField(
         max_length=16,
         choices=Visibility.choices,
         default=Visibility.PRIVATE,
-        help_text="Sharing scope without copying data.",
     )
 
-    allowed_tools = models.JSONField(
-        default=list,
-        blank=True,
-        help_text="Whitelisted tool names this agent can call.",
-    )
-
-    data_access_tags = models.JSONField(
-        default=list,
-        blank=True,
-        help_text="Tags used to restrict what docs can be retrieved.",
-    )
+    allowed_tools = models.JSONField(default=list, blank=True)
+    data_access_tags = models.JSONField(default=list, blank=True)
 
     safety_level = models.CharField(
         max_length=8,
         choices=SafetyLevel.choices,
         default=SafetyLevel.MED,
-        help_text="Risk profile for governance / alerts.",
     )
+
+    # 🔐 API KEY (HASHED)
+    api_key_hash = models.CharField(
+        max_length=128,
+        blank=True,
+        null=True,
+        unique=True,
+    )
+
+    api_key_created_at = models.DateTimeField(blank=True, null=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -127,17 +93,32 @@ class Agent(models.Model):
             models.Index(fields=["org_id"]),
         ]
 
-    def __str__(self) -> str:
+    def __str__(self):
         return f"{self.name} ({self.owner.username})"
+
+    # -----------------------------
+    # API KEY METHODS
+    # -----------------------------
+    def generate_api_key(self) -> str:
+        raw_key = secrets.token_urlsafe(32)
+        hashed_key = hashlib.sha256(raw_key.encode()).hexdigest()
+
+        self.api_key_hash = hashed_key
+        self.api_key_created_at = timezone.now()
+        self.save(update_fields=["api_key_hash", "api_key_created_at"])
+
+        return raw_key
+
+    def validate_api_key(self, raw_key: str) -> bool:
+        hashed = hashlib.sha256(raw_key.encode()).hexdigest()
+        return hashed == self.api_key_hash
 
 
 # -----------------------------
 # Document
 # -----------------------------
 class Document(models.Model):
-    """
-    Document = source material to ingest and retrieve from.
-    """
+
     class SourceType(models.TextChoices):
         UPLOAD = "upload", "Upload"
         S3 = "s3", "S3"
@@ -164,12 +145,11 @@ class Document(models.Model):
     )
 
     agent = models.ForeignKey(
-        "Agent",
+        Agent,
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
         related_name="documents",
-        help_text="Optional: document scoped to a single agent.",
     )
 
     source = models.CharField(
@@ -178,19 +158,10 @@ class Document(models.Model):
         default=SourceType.UPLOAD,
     )
 
-    source_uri = models.TextField(
-        blank=True,
-        null=True,
-        help_text="Provenance pointer (S3 URI / URL / DB reference).",
-    )
-
+    source_uri = models.TextField(blank=True, null=True)
     title = models.CharField(max_length=255, blank=True)
-    content_hash = models.CharField(
-        max_length=128,
-        db_index=True,
-        help_text="Deduplication + integrity check (sha256 recommended).",
-    )
 
+    content_hash = models.CharField(max_length=128, db_index=True)
     mime_type = models.CharField(max_length=128, blank=True)
     size_bytes = models.BigIntegerField(default=0)
 
@@ -206,24 +177,12 @@ class Document(models.Model):
         choices=Classification.choices,
         default=Classification.INTERNAL,
         db_index=True,
-        help_text="Security policy enforcement / access control.",
     )
-
-    retention_until = models.DateField(
-        blank=True,
-        null=True,
-        help_text="Optional retention policy: auto-delete after this date.",
-    )
-
-    # Optional RAG metadata (safe to add now)
-    vector_index_id = models.CharField(max_length=128, blank=True, null=True)
-    chunk_count = models.IntegerField(default=0)
-
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
 
     file = models.FileField(upload_to="documents/", blank=True, null=True)
 
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         indexes = [
@@ -232,18 +191,15 @@ class Document(models.Model):
             models.Index(fields=["content_hash"]),
         ]
 
-    def __str__(self) -> str:
-        label = self.title or str(self.id)
-        return f"Document({label})"
+    def __str__(self):
+        return self.title or str(self.id)
 
 
 # -----------------------------
 # QueryLog
 # -----------------------------
 class QueryLog(models.Model):
-    """
-    QueryLog = per-request observability and provenance for RAG.
-    """
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     owner = models.ForeignKey(
@@ -258,54 +214,19 @@ class QueryLog(models.Model):
         related_name="query_logs",
     )
 
-    document_ids = models.JSONField(
-        default=list,
-        blank=True,
-        help_text="Retrieved doc IDs/chunk IDs for explainability.",
-    )
-
+    document_ids = models.JSONField(default=list, blank=True)
     input_text = models.TextField()
     output_text = models.TextField(blank=True)
 
-    model = models.CharField(
-        max_length=128,
-        blank=True,
-        help_text="LLM model name/version used for this response.",
-    )
-
+    model = models.CharField(max_length=128, blank=True)
     latency_ms = models.IntegerField(default=0)
-    token_usage = models.JSONField(
-        default=dict,
-        blank=True,
-        help_text="Token usage/cost metadata (prompt/completion/total).",
-    )
+    token_usage = models.JSONField(default=dict, blank=True)
 
-    trace_id = models.CharField(
-        max_length=128,
-        blank=True,
-        db_index=True,
-        help_text="Correlates with logs across services.",
-    )
-
-    safety_flags = models.JSONField(
-        default=dict,
-        blank=True,
-        help_text="Policy violations / content filters / warnings.",
-    )
-
-    is_sensitive = models.BooleanField(
-        default=False,
-        help_text="Mark if inputs/outputs contain sensitive text.",
-    )
+    trace_id = models.CharField(max_length=128, blank=True, db_index=True)
+    safety_flags = models.JSONField(default=dict, blank=True)
+    is_sensitive = models.BooleanField(default=False)
 
     created_at = models.DateTimeField(auto_now_add=True)
 
-    class Meta:
-        indexes = [
-            models.Index(fields=["owner", "created_at"]),
-            models.Index(fields=["agent", "created_at"]),
-            models.Index(fields=["trace_id"]),
-        ]
-
-    def __str__(self) -> str:
-        return f"QueryLog({self.agent.name}, {self.created_at})"
+    def __str__(self):
+        return f"QueryLog({self.agent.name})"
