@@ -118,3 +118,6 @@ class DocumentListSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+class AgentAPIKeySerializer(serializers.Serializer):
+    api_key = serializers.CharField(read_only=True)
