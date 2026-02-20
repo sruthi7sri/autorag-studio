@@ -2,6 +2,10 @@ import hashlib
 from rest_framework import serializers
 from .models import Agent, Document
 
+
+# -------------------------------------------------
+# Agent Serializer
+# -------------------------------------------------
 class AgentSerializer(serializers.ModelSerializer):
     owner = serializers.StringRelatedField(read_only=True)
 
@@ -18,6 +22,7 @@ class AgentSerializer(serializers.ModelSerializer):
         allow_empty=True,
         default=list,
     )
+
     class Meta:
         model = Agent
         fields = [
@@ -37,11 +42,16 @@ class AgentSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "owner", "created_at", "updated_at"]
 
 
+# -------------------------------------------------
+# Document Upload Serializer
+# -------------------------------------------------
 class DocumentUploadSerializer(serializers.ModelSerializer):
     """
-    Handles document upload.
-    Security rule: owner must be server-assigned.
+    Secure document upload.
+    - Owner is ALWAYS request.user
+    - Agent must belong to user
     """
+
     file = serializers.FileField(write_only=True, required=True)
     agent_id = serializers.UUIDField(write_only=True, required=False)
 
@@ -58,30 +68,56 @@ class DocumentUploadSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["id", "status", "created_at"]
 
+    # 🔐 Validate agent ownership
     def validate_agent_id(self, value):
         request = self.context["request"]
-        if not Agent.objects.filter(id=value, owner=request.user).exists():
-            raise serializers.ValidationError("Invalid agent_id or not owned by user.")
+
+        if not Agent.objects.filter(
+            id=value,
+            owner=request.user
+        ).exists():
+            raise serializers.ValidationError(
+                "You cannot attach a document to an agent you do not own."
+            )
+
         return value
+
+    # 🔐 Global validation hook (extra safety)
+    def validate(self, attrs):
+        request = self.context["request"]
+
+        if not request.user or not request.user.is_authenticated:
+            raise serializers.ValidationError("Authentication required.")
+
+        return attrs
 
     def create(self, validated_data):
         request = self.context["request"]
         uploaded_file = validated_data.pop("file")
         agent_id = validated_data.pop("agent_id", None)
 
-        # Compute content hash for dedupe/integrity (sha256)
+        # -------------------------------------------------
+        # Compute SHA256 content hash
+        # -------------------------------------------------
         hasher = hashlib.sha256()
         for chunk in uploaded_file.chunks():
             hasher.update(chunk)
+
         content_hash = hasher.hexdigest()
 
-        # Reset file pointer (important because we read chunks above)
+        # Reset pointer after reading chunks
         uploaded_file.seek(0)
 
-        doc = Document(
+        # -------------------------------------------------
+        # Create document (owner always server-assigned)
+        # -------------------------------------------------
+        document = Document.objects.create(
             owner=request.user,
-            title=validated_data.get("title", "") or uploaded_file.name,
-            classification=validated_data.get("classification", Document.Classification.INTERNAL),
+            title=validated_data.get("title") or uploaded_file.name,
+            classification=validated_data.get(
+                "classification",
+                Document.Classification.INTERNAL,
+            ),
             status=Document.Status.QUEUED,
             source=Document.SourceType.UPLOAD,
             content_hash=content_hash,
@@ -90,21 +126,24 @@ class DocumentUploadSerializer(serializers.ModelSerializer):
         )
 
         if agent_id:
-            doc.agent_id = agent_id
+            document.agent_id = agent_id
+            document.save(update_fields=["agent"])
 
-        # Save first to get ID
-        doc.save()
+        # -------------------------------------------------
+        # Save file using Django storage backend
+        # -------------------------------------------------
+        document.file.save(uploaded_file.name, uploaded_file, save=True)
 
-        # Store file using Django storage
-        doc.file.save(uploaded_file.name, uploaded_file, save=True)
+        # Store file URL for provenance
+        document.source_uri = document.file.url
+        document.save(update_fields=["source_uri"])
 
-        # Store source_uri for provenance (optional but useful)
-        doc.source_uri = doc.file.url  # e.g. /media/documents/abc.pdf
-        doc.save(update_fields=["source_uri"])
-
-        return doc
+        return document
 
 
+# -------------------------------------------------
+# Document List Serializer
+# -------------------------------------------------
 class DocumentListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Document
@@ -119,5 +158,9 @@ class DocumentListSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
+
+# -------------------------------------------------
+# API Key Serializer
+# -------------------------------------------------
 class AgentAPIKeySerializer(serializers.Serializer):
     api_key = serializers.CharField(read_only=True)

@@ -1,6 +1,7 @@
 import uuid
 import secrets
 import hashlib
+import os
 
 from django.conf import settings
 from django.db import models
@@ -8,7 +9,40 @@ from django.utils import timezone
 
 
 # -----------------------------
-# User extension
+# Secure Document Storage Path
+# -----------------------------
+def document_upload_path(instance, filename):
+    """
+    Multi-tenant storage strategy:
+
+    org_<org_id>/user_<user_id>/agent_<agent_id>/documents/<uuid>.<ext>
+
+    Guarantees isolation at filesystem level.
+    """
+
+    ext = filename.split('.')[-1]
+    new_filename = f"{uuid.uuid4()}.{ext}"
+
+    # Safely get org id from user profile
+    org_id = None
+    if hasattr(instance.owner, "profile"):
+        org_id = instance.owner.profile.org_id
+
+    org_part = f"org_{org_id}" if org_id else "org_unknown"
+    user_part = f"user_{instance.owner.id}"
+    agent_part = f"agent_{instance.agent.id}" if instance.agent else "agent_none"
+
+    return os.path.join(
+        org_part,
+        user_part,
+        agent_part,
+        "documents",
+        new_filename
+    )
+
+
+# -----------------------------
+# UserProfile
 # -----------------------------
 class UserProfile(models.Model):
     user = models.OneToOneField(
@@ -31,7 +65,7 @@ class UserProfile(models.Model):
 
 
 # -----------------------------
-# Agent
+# Agent (unchanged)
 # -----------------------------
 class Agent(models.Model):
 
@@ -74,7 +108,6 @@ class Agent(models.Model):
         default=SafetyLevel.MED,
     )
 
-    # 🔐 API KEY (HASHED)
     api_key_hash = models.CharField(
         max_length=128,
         blank=True,
@@ -96,9 +129,6 @@ class Agent(models.Model):
     def __str__(self):
         return f"{self.name} ({self.owner.username})"
 
-    # -----------------------------
-    # API KEY METHODS
-    # -----------------------------
     def generate_api_key(self) -> str:
         raw_key = secrets.token_urlsafe(32)
         hashed_key = hashlib.sha256(raw_key.encode()).hexdigest()
@@ -115,7 +145,7 @@ class Agent(models.Model):
 
 
 # -----------------------------
-# Document
+# Document (UPDATED)
 # -----------------------------
 class Document(models.Model):
 
@@ -179,7 +209,8 @@ class Document(models.Model):
         db_index=True,
     )
 
-    file = models.FileField(upload_to="documents/", blank=True, null=True)
+    # 🔐 NEW SECURE STORAGE PATH
+    file = models.FileField(upload_to=document_upload_path, blank=True, null=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -196,7 +227,7 @@ class Document(models.Model):
 
 
 # -----------------------------
-# QueryLog
+# QueryLog (unchanged)
 # -----------------------------
 class QueryLog(models.Model):
 
