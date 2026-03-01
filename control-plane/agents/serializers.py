@@ -3,16 +3,39 @@ from rest_framework import serializers
 from .models import Agent, Document
 
 class AgentSerializer(serializers.ModelSerializer):
+    owner = serializers.StringRelatedField(read_only=True)
+
+    allowed_tools = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+        allow_empty=True,
+        default=list,
+    )
+
+    data_access_tags = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+        allow_empty=True,
+        default=list,
+    )
     class Meta:
         model = Agent
         fields = [
             "id",
             "name",
             "description",
+            "owner",
+            "org_id",
             "is_active",
+            "visibility",
+            "allowed_tools",
+            "data_access_tags",
+            "safety_level",
             "created_at",
+            "updated_at",
         ]
-        read_only_fields = ["id", "created_at"]
+        read_only_fields = ["id", "owner", "created_at", "updated_at"]
+
 
 class DocumentUploadSerializer(serializers.ModelSerializer):
     """
@@ -95,3 +118,6 @@ class DocumentListSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+class AgentAPIKeySerializer(serializers.Serializer):
+    api_key = serializers.CharField(read_only=True)

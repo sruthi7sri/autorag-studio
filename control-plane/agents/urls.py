@@ -1,13 +1,15 @@
-from django.urls import path
-from .views import agents_list_create
-from .views_documents import DocumentUploadView, DocumentListView
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
+from .views import AgentViewSet
+from .views_documents import DocumentListView, DocumentUploadView
+
+router = DefaultRouter()
+router.register("agents", AgentViewSet, basename="agent")
 
 urlpatterns = [
-    #Agent lifecycle
-    path("", agents_list_create, name="agents-list-create"),
-
-    # Document ingestion
     path("documents/", DocumentUploadView.as_view(), name="document-upload"),
     path("documents/list/", DocumentListView.as_view(), name="document-list"),
+    path("", include(router.urls)),
 ]
