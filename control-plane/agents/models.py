@@ -8,29 +8,20 @@ from django.db import models
 from django.utils import timezone
 
 
-# -----------------------------
-# Secure Document Storage Path
-# -----------------------------
+# -------------------------------------------------
+# Secure Multi-Tenant Storage Path
+# -------------------------------------------------
 def document_upload_path(instance, filename):
-    """
-    Multi-tenant storage strategy:
-
-    org_<org_id>/user_<user_id>/agent_<agent_id>/documents/<uuid>.<ext>
-
-    Guarantees isolation at filesystem level.
-    """
-
     ext = filename.split('.')[-1]
     new_filename = f"{uuid.uuid4()}.{ext}"
 
-    # Safely get org id from user profile
     org_id = None
     if hasattr(instance.owner, "profile"):
         org_id = instance.owner.profile.org_id
 
     org_part = f"org_{org_id}" if org_id else "org_unknown"
     user_part = f"user_{instance.owner.id}"
-    agent_part = f"agent_{instance.agent.id}" if instance.agent else "agent_none"
+    agent_part = f"agent_{instance.agent.id}"
 
     return os.path.join(
         org_part,
@@ -41,9 +32,9 @@ def document_upload_path(instance, filename):
     )
 
 
-# -----------------------------
+# -------------------------------------------------
 # UserProfile
-# -----------------------------
+# -------------------------------------------------
 class UserProfile(models.Model):
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,
@@ -64,9 +55,9 @@ class UserProfile(models.Model):
         return f"Profile({self.user.username})"
 
 
-# -----------------------------
-# Agent (unchanged)
-# -----------------------------
+# -------------------------------------------------
+# Agent
+# -------------------------------------------------
 class Agent(models.Model):
 
     class Visibility(models.TextChoices):
@@ -144,27 +135,15 @@ class Agent(models.Model):
         return hashed == self.api_key_hash
 
 
-# -----------------------------
-# Document (UPDATED)
-# -----------------------------
+# -------------------------------------------------
+# Document (STRICT AGENT OWNERSHIP)
+# -------------------------------------------------
 class Document(models.Model):
-
-    class SourceType(models.TextChoices):
-        UPLOAD = "upload", "Upload"
-        S3 = "s3", "S3"
-        URL = "url", "URL"
-        DB = "db", "Database"
 
     class Status(models.TextChoices):
         QUEUED = "queued", "Queued"
         PROCESSED = "processed", "Processed"
         FAILED = "failed", "Failed"
-
-    class Classification(models.TextChoices):
-        PUBLIC = "public", "Public"
-        INTERNAL = "internal", "Internal"
-        CONFIDENTIAL = "confidential", "Confidential"
-        RESTRICTED = "restricted", "Restricted"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
@@ -174,21 +153,13 @@ class Document(models.Model):
         related_name="documents",
     )
 
+    # 🔒 STRICT: Document MUST belong to an agent
     agent = models.ForeignKey(
         Agent,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
+        on_delete=models.CASCADE,
         related_name="documents",
     )
 
-    source = models.CharField(
-        max_length=16,
-        choices=SourceType.choices,
-        default=SourceType.UPLOAD,
-    )
-
-    source_uri = models.TextField(blank=True, null=True)
     title = models.CharField(max_length=255, blank=True)
 
     content_hash = models.CharField(max_length=128, db_index=True)
@@ -202,22 +173,14 @@ class Document(models.Model):
         db_index=True,
     )
 
-    classification = models.CharField(
-        max_length=16,
-        choices=Classification.choices,
-        default=Classification.INTERNAL,
-        db_index=True,
-    )
-
-    # 🔐 NEW SECURE STORAGE PATH
-    file = models.FileField(upload_to=document_upload_path, blank=True, null=True)
+    file = models.FileField(upload_to=document_upload_path)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         indexes = [
-            models.Index(fields=["owner", "created_at"]),
+            models.Index(fields=["agent", "created_at"]),
             models.Index(fields=["agent", "status"]),
             models.Index(fields=["content_hash"]),
         ]
@@ -226,9 +189,9 @@ class Document(models.Model):
         return self.title or str(self.id)
 
 
-# -----------------------------
-# QueryLog (unchanged)
-# -----------------------------
+# -------------------------------------------------
+# QueryLog (ENTERPRISE AUDIT READY)
+# -------------------------------------------------
 class QueryLog(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -245,19 +208,32 @@ class QueryLog(models.Model):
         related_name="query_logs",
     )
 
-    document_ids = models.JSONField(default=list, blank=True)
-    input_text = models.TextField()
+    query_text = models.TextField()
+
+    retrieved_document_ids = models.JSONField(default=list)
+
     output_text = models.TextField(blank=True)
 
-    model = models.CharField(max_length=128, blank=True)
     latency_ms = models.IntegerField(default=0)
+
+    model_name = models.CharField(max_length=128, blank=True)
+
     token_usage = models.JSONField(default=dict, blank=True)
 
-    trace_id = models.CharField(max_length=128, blank=True, db_index=True)
-    safety_flags = models.JSONField(default=dict, blank=True)
-    is_sensitive = models.BooleanField(default=False)
+    success = models.BooleanField(default=True)
+    error_message = models.TextField(blank=True, null=True)
+
+    ip_address = models.GenericIPAddressField(blank=True, null=True)
+
+    trace_id = models.CharField(max_length=128, db_index=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
 
+    class Meta:
+        indexes = [
+            models.Index(fields=["agent", "created_at"]),
+            models.Index(fields=["owner", "created_at"]),
+        ]
+
     def __str__(self):
-        return f"QueryLog({self.agent.name})"
+        return f"QueryLog({self.agent.name}, {self.created_at})"
