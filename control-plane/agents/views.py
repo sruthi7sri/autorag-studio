@@ -1,3 +1,5 @@
+import hashlib
+
 from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -18,6 +20,36 @@ def health_check(request):
         "service": "control-plane",
         "message": "AutoRAG control plane is running"
     })
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def validate_agent_api_key(request):
+    raw_key = request.headers.get("X-Agent-Key")
+
+    if not raw_key:
+        return Response(
+            {"detail": "Agent API key required"},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    hashed = hashlib.sha256(raw_key.encode()).hexdigest()
+    agent = Agent.objects.filter(api_key_hash=hashed, is_active=True).first()
+    if not agent:
+        return Response(
+            {"detail": "Invalid API key"},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    return Response(
+        {
+            "agent_id": str(agent.id),
+            "agent_name": agent.name,
+            "owner_id": agent.owner_id,
+            "status": "ok",
+        },
+        status=status.HTTP_200_OK,
+    )
 
 
 # -----------------------------
