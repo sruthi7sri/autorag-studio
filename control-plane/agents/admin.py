@@ -2,6 +2,9 @@ from django.contrib import admin
 from .models import UserProfile, Agent, Document, QueryLog
 
 
+# -----------------------------
+# UserProfile Admin
+# -----------------------------
 @admin.register(UserProfile)
 class UserProfileAdmin(admin.ModelAdmin):
     list_display = ("user", "org_id", "role", "is_platform_admin", "mfa_enabled", "created_at")
@@ -9,6 +12,9 @@ class UserProfileAdmin(admin.ModelAdmin):
     search_fields = ("user__username", "user__email", "org_id")
 
 
+# -----------------------------
+# Agent Admin
+# -----------------------------
 @admin.register(Agent)
 class AgentAdmin(admin.ModelAdmin):
     list_display = ("name", "owner", "visibility", "safety_level", "is_active", "created_at")
@@ -16,15 +22,22 @@ class AgentAdmin(admin.ModelAdmin):
     search_fields = ("name", "owner__username", "org_id")
 
 
-@admin.register(QueryLog)
-class QueryLogAdmin(admin.ModelAdmin):
-    list_display = ("agent", "owner", "model", "latency_ms", "is_sensitive", "created_at")
-    list_filter = ("is_sensitive", "model")
-    search_fields = ("agent__name", "owner__username", "trace_id")
-
+# -----------------------------
+# Document Admin (UPDATED FOR DAY 4 MODEL)
+# -----------------------------
 @admin.register(Document)
 class DocumentAdmin(admin.ModelAdmin):
-    list_display = ("title", "owner", "agent", "status", "classification", "size_bytes", "created_at")
-    list_filter = ("status", "classification", "source")
-    search_fields = ("title", "source_uri", "content_hash", "owner__username")
-    readonly_fields = ("content_hash", "source_uri", "size_bytes", "mime_type", "created_at", "updated_at")
+    list_display = ("id", "title", "owner", "agent", "status", "size_bytes", "created_at")
+    list_filter = ("status", "agent")
+    search_fields = ("title", "content_hash", "owner__username")
+    readonly_fields = ("content_hash", "size_bytes", "created_at", "updated_at")
+
+
+# -----------------------------
+# QueryLog Admin (UPDATED FOR DAY 4 MODEL)
+# -----------------------------
+@admin.register(QueryLog)
+class QueryLogAdmin(admin.ModelAdmin):
+    list_display = ("id", "agent", "owner", "latency_ms", "success", "created_at")
+    list_filter = ("success", "agent")
+    search_fields = ("agent__name", "owner__username", "query_text", "trace_id")
