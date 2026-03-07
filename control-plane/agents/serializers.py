@@ -1,6 +1,7 @@
 import hashlib
 from rest_framework import serializers
 from .models import Agent, Document
+from .services.storage import upload_document_to_s3
 
 
 # -------------------------------------------------
@@ -53,14 +54,13 @@ class DocumentUploadSerializer(serializers.ModelSerializer):
     """
 
     file = serializers.FileField(write_only=True, required=True)
-    agent_id = serializers.UUIDField(write_only=True, required=False)
+    agent_id = serializers.UUIDField(write_only=True, required=True)
 
     class Meta:
         model = Document
         fields = [
             "id",
             "title",
-            "classification",
             "agent_id",
             "file",
             "status",
@@ -113,30 +113,32 @@ class DocumentUploadSerializer(serializers.ModelSerializer):
         # -------------------------------------------------
         document = Document.objects.create(
             owner=request.user,
+            agent_id=agent_id,
             title=validated_data.get("title") or uploaded_file.name,
-            classification=validated_data.get(
-                "classification",
-                Document.Classification.INTERNAL,
-            ),
             status=Document.Status.QUEUED,
-            source=Document.SourceType.UPLOAD,
             content_hash=content_hash,
             mime_type=getattr(uploaded_file, "content_type", "") or "",
             size_bytes=uploaded_file.size or 0,
+            file=f"pending/{uploaded_file.name}",
         )
 
-        if agent_id:
-            document.agent_id = agent_id
-            document.save(update_fields=["agent"])
-
         # -------------------------------------------------
-        # Save file using Django storage backend
+        # Upload to LocalStack S3 and persist metadata in DB
         # -------------------------------------------------
-        document.file.save(uploaded_file.name, uploaded_file, save=True)
+        try:
+            bucket, key, _ = upload_document_to_s3(
+                agent_id=str(document.agent_id),
+                document_id=str(document.id),
+                uploaded_file=uploaded_file,
+            )
+        except serializers.ValidationError:
+            document.status = Document.Status.FAILED
+            document.save(update_fields=["status", "updated_at"])
+            raise
 
-        # Store file URL for provenance
-        document.source_uri = document.file.url
-        document.save(update_fields=["source_uri"])
+        document.file = f"{bucket}/{key}"
+        document.status = Document.Status.PROCESSED
+        document.save(update_fields=["file", "status", "updated_at"])
 
         return document
 
@@ -151,9 +153,7 @@ class DocumentListSerializer(serializers.ModelSerializer):
             "id",
             "title",
             "status",
-            "classification",
-            "source",
-            "source_uri",
+            "file",
             "created_at",
             "updated_at",
         ]
