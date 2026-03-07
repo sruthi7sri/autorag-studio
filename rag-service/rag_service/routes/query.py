@@ -13,8 +13,8 @@ class QueryRequest(BaseModel):
 
 @router.post("/query", summary="Agent Query Endpoint")
 def query_agent(payload: QueryRequest, request: Request) -> dict:
-    result = service.execute(payload.query)
     agent = getattr(request.state, "agent", {})
+    result = service.execute(payload.query, agent_context=agent)
 
     return {
         "agent": {

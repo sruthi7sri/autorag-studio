@@ -28,7 +28,7 @@ class AgentAPIKeyMiddleware(BaseHTTPMiddleware):
             )
 
         agent_payload = self._validate_with_control_plane(raw_key)
-        if not agent_payload:
+        if not agent_payload or agent_payload.get("status") != "ok":
             return JSONResponse(
                 {"detail": "Invalid API key"},
                 status_code=401,

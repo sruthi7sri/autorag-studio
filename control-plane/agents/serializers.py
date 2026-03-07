@@ -1,6 +1,6 @@
 import hashlib
 from rest_framework import serializers
-from .models import Agent, Document
+from .models import Agent, Document, QueryLog
 from .services.storage import upload_document_to_s3
 
 
@@ -164,3 +164,20 @@ class DocumentListSerializer(serializers.ModelSerializer):
 # -------------------------------------------------
 class AgentAPIKeySerializer(serializers.Serializer):
     api_key = serializers.CharField(read_only=True)
+
+
+class QueryHistorySerializer(serializers.ModelSerializer):
+    agent_name = serializers.CharField(source="agent.name", read_only=True)
+
+    class Meta:
+        model = QueryLog
+        fields = [
+            "id",
+            "agent_name",
+            "query_text",
+            "success",
+            "latency_ms",
+            "error_message",
+            "trace_id",
+            "created_at",
+        ]

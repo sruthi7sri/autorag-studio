@@ -2,8 +2,10 @@ import time
 import uuid
 from rest_framework.views import APIView
 from rest_framework.response import Response
+from rest_framework.permissions import IsAuthenticated
 from .models import Document, QueryLog
 from .authentication import AgentAPIKeyAuthentication
+from .serializers import QueryHistorySerializer
 
 
 class SecureAgentQueryView(APIView):
@@ -46,3 +48,22 @@ class SecureAgentQueryView(APIView):
             "answer": answer,
             "latency_ms": latency,
         })
+
+
+class QueryHistoryView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        limit_raw = request.query_params.get("limit", "20")
+        try:
+            limit = max(1, min(int(limit_raw), 100))
+        except ValueError:
+            limit = 20
+
+        logs = (
+            QueryLog.objects.filter(owner=request.user)
+            .select_related("agent")
+            .order_by("-created_at")[:limit]
+        )
+        serializer = QueryHistorySerializer(logs, many=True)
+        return Response(serializer.data)

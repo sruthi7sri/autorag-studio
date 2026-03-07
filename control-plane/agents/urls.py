@@ -4,7 +4,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from .views import AgentViewSet, validate_agent_api_key
 from .views_documents import DocumentListView, DocumentUploadView
-from .views_query import SecureAgentQueryView
+from .views_query import SecureAgentQueryView, QueryHistoryView
 
 router = DefaultRouter()
 router.register("agents", AgentViewSet, basename="agent")
@@ -13,6 +13,7 @@ urlpatterns = [
     path("agents/validate-api-key/", validate_agent_api_key, name="validate-agent-api-key"),
     path("documents/", DocumentUploadView.as_view(), name="document-upload"),
     path("documents/list/", DocumentListView.as_view(), name="document-list"),
+    path("queries/history/", QueryHistoryView.as_view(), name="query-history"),
     path("", include(router.urls)),
     path("query/", SecureAgentQueryView.as_view()),
 ]

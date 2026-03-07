@@ -2,10 +2,12 @@ import { BrowserRouter, NavLink, Route, Routes, Navigate } from 'react-router-do
 import Agents from './pages/Agents'
 import Uploads from './pages/Uploads'
 import Chat from './pages/Chat'
+import QueryHistory from './pages/QueryHistory'
 
 const navItems = [
   { label: 'Agents', path: '/agents', meta: 'Orchestration & tools' },
   { label: 'Uploads', path: '/uploads', meta: 'Data ingestion' },
+  { label: 'History', path: '/queries', meta: 'Trace transparency' },
   { label: 'Chat', path: '/chat', meta: 'Operator console' },
 ]
 
@@ -78,6 +80,7 @@ function App() {
           <Route path="/" element={<Navigate to="/agents" replace />} />
           <Route path="/agents" element={<Agents />} />
           <Route path="/uploads" element={<Uploads />} />
+          <Route path="/queries" element={<QueryHistory />} />
           <Route path="/chat" element={<Chat />} />
         </Routes>
       </DashboardLayout>
