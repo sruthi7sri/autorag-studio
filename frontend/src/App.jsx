@@ -1,8 +1,10 @@
-import { BrowserRouter, NavLink, Route, Routes, Navigate } from 'react-router-dom'
+import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom'
 import Agents from './pages/Agents'
 import Uploads from './pages/Uploads'
 import Chat from './pages/Chat'
 import QueryHistory from './pages/QueryHistory'
+import Login from './pages/Login'
+import { clearAccessToken, isAuthenticated } from './lib/auth'
 
 const navItems = [
   { label: 'Agents', path: '/agents', meta: 'Orchestration & tools' },
@@ -11,7 +13,19 @@ const navItems = [
   { label: 'Chat', path: '/chat', meta: 'Operator console' },
 ]
 
+function ProtectedRoute({ children }) {
+  if (!isAuthenticated()) {
+    return <Navigate to="/login" replace />
+  }
+  return children
+}
+
 function DashboardLayout({ children }) {
+  const handleLogout = () => {
+    clearAccessToken()
+    window.location.href = '/login'
+  }
+
   return (
     <div className="relative min-h-screen overflow-hidden bg-[#0b1220] text-slate-100">
       <div className="pointer-events-none absolute inset-0">
@@ -55,15 +69,13 @@ function DashboardLayout({ children }) {
             ))}
           </nav>
 
-          <div className="mt-8 rounded-2xl border border-slate-800/70 bg-slate-900/50 p-4 text-xs text-slate-300">
-            <div className="flex items-center justify-between">
-              <span>Inference Health</span>
-              <span className="text-emerald-200">Stable</span>
-            </div>
-            <div className="mt-2 text-[11px] text-slate-400">
-              12 pipelines running, 3 waiting on human review.
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="mt-6 w-full rounded-2xl border border-slate-700/80 bg-slate-900/40 px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-slate-200 hover:border-slate-500"
+          >
+            Logout
+          </button>
         </aside>
 
         <main className="flex-1">{children}</main>
@@ -75,17 +87,28 @@ function DashboardLayout({ children }) {
 function App() {
   return (
     <BrowserRouter>
-      <DashboardLayout>
-        <Routes>
-          <Route path="/" element={<Navigate to="/agents" replace />} />
-          <Route path="/agents" element={<Agents />} />
-          <Route path="/uploads" element={<Uploads />} />
-          <Route path="/queries" element={<QueryHistory />} />
-          <Route path="/chat" element={<Chat />} />
-        </Routes>
-      </DashboardLayout>
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route
+          path="/*"
+          element={
+            <ProtectedRoute>
+              <DashboardLayout>
+                <Routes>
+                  <Route path="/" element={<Navigate to="/agents" replace />} />
+                  <Route path="/agents" element={<Agents />} />
+                  <Route path="/uploads" element={<Uploads />} />
+                  <Route path="/queries" element={<QueryHistory />} />
+                  <Route path="/chat" element={<Chat />} />
+                </Routes>
+              </DashboardLayout>
+            </ProtectedRoute>
+          }
+        />
+      </Routes>
     </BrowserRouter>
   )
 }
 
 export default App
+
