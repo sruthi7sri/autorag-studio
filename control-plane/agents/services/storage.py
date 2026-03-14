@@ -1,3 +1,4 @@
+import io
 import os
 import uuid
 
@@ -77,3 +78,28 @@ def upload_document_to_s3(*, agent_id: str, document_id: str, uploaded_file) -> 
         raise ValidationError(f"S3 upload failed: {exc}")
 
     return bucket, key, f"s3://{bucket}/{key}"
+
+
+def parse_s3_reference(file_reference: str) -> tuple[str, str]:
+    normalized = (file_reference or "").strip()
+    if normalized.startswith("s3://"):
+        normalized = normalized[5:]
+
+    bucket, separator, key = normalized.partition("/")
+    if not bucket or not separator or not key:
+        raise ValidationError("Document storage reference must be stored as bucket/key or s3://bucket/key.")
+
+    return bucket, key
+
+
+def download_document_from_s3(*, file_reference: str) -> tuple[bytes, str, str]:
+    client = _build_s3_client()
+    bucket, key = parse_s3_reference(file_reference)
+    stream = io.BytesIO()
+
+    try:
+        client.download_fileobj(bucket, key, stream)
+    except (BotoCoreError, ClientError) as exc:
+        raise ValidationError(f"S3 download failed: {exc}")
+
+    return stream.getvalue(), bucket, key

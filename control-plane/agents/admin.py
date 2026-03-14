@@ -27,10 +27,18 @@ class AgentAdmin(admin.ModelAdmin):
 # -----------------------------
 @admin.register(Document)
 class DocumentAdmin(admin.ModelAdmin):
-    list_display = ("id", "title", "owner", "agent", "status", "size_bytes", "created_at")
+    list_display = ("id", "title", "owner", "agent", "status", "size_bytes", "text_extracted_at", "created_at")
     list_filter = ("status", "agent")
     search_fields = ("title", "content_hash", "owner__username")
-    readonly_fields = ("content_hash", "size_bytes", "created_at", "updated_at")
+    readonly_fields = (
+        "content_hash",
+        "size_bytes",
+        "extracted_text",
+        "text_extracted_at",
+        "processing_error",
+        "created_at",
+        "updated_at",
+    )
 
 
 # -----------------------------

@@ -1,0 +1,91 @@
+import io
+import re
+from pathlib import Path
+
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from .storage import download_document_from_s3
+
+try:
+    from pypdf import PdfReader
+except Exception:  # pragma: no cover - explicit runtime check below
+    PdfReader = None
+
+
+class DocumentProcessor:
+    """Download, extract, and normalize document text before chunking."""
+
+    def process(self, document) -> dict[str, object]:
+        try:
+            payload, bucket, key = download_document_from_s3(file_reference=document.file.name)
+            extracted_text = self._extract_text(document, payload)
+            normalized_text = self._normalize_text(extracted_text)
+            if not normalized_text:
+                raise ValidationError("No extractable text found in the document.")
+        except ValidationError as exc:
+            document.status = document.Status.FAILED
+            document.processing_error = self._format_error(exc)
+            document.save(update_fields=["status", "processing_error", "updated_at"])
+            raise
+
+        document.status = document.Status.PROCESSING
+        document.extracted_text = normalized_text
+        document.text_extracted_at = timezone.now()
+        document.processing_error = None
+        document.save(
+            update_fields=[
+                "status",
+                "extracted_text",
+                "text_extracted_at",
+                "processing_error",
+                "updated_at",
+            ]
+        )
+
+        return {
+            "document_id": str(document.id),
+            "status": document.status,
+            "storage_bucket": bucket,
+            "storage_key": key,
+            "characters_extracted": len(normalized_text),
+            "ready_for_embedding": True,
+        }
+
+    def _extract_text(self, document, payload: bytes) -> str:
+        title_extension = Path(document.title or "").suffix.lower()
+        file_extension = Path(document.file.name).suffix.lower()
+        extension = title_extension or file_extension
+        mime_type = (document.mime_type or "").lower()
+
+        if mime_type == "text/plain" or extension == ".txt":
+            return payload.decode("utf-8", errors="ignore")
+
+        if mime_type == "application/pdf" or extension == ".pdf":
+            return self._extract_pdf_text(payload)
+
+        raise ValidationError("Only PDF and TXT documents are supported by the ingestion pipeline.")
+
+    def _extract_pdf_text(self, payload: bytes) -> str:
+        if PdfReader is None:
+            raise ValidationError(
+                "PDF extraction requires pypdf. Install pypdf in the control-plane environment."
+            )
+
+        reader = PdfReader(io.BytesIO(payload))
+        pages = [page.extract_text() or "" for page in reader.pages]
+        return "\n".join(pages)
+
+    def _normalize_text(self, raw_text: str) -> str:
+        text = raw_text.replace("\x00", "")
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        text = re.sub(r"[ \t]+", " ", text)
+        text = "\n".join(line.strip() for line in text.split("\n"))
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        return text.strip()
+
+    def _format_error(self, exc: ValidationError) -> str:
+        detail = getattr(exc, "detail", exc)
+        if isinstance(detail, list):
+            return " ".join(str(item) for item in detail)
+        return str(detail)
