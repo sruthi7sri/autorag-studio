@@ -5,6 +5,9 @@ from rest_framework import status
 
 from .models import Document
 from .serializers import DocumentUploadSerializer, DocumentListSerializer
+from .services.document_processing import DocumentProcessor
+
+processor = DocumentProcessor()
 
 
 class DocumentUploadView(APIView):
@@ -54,3 +57,17 @@ class DocumentListView(APIView):
         serializer = DocumentListSerializer(documents, many=True)
 
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class DocumentProcessView(APIView):
+    """Trigger synchronous extraction/normalization for an uploaded document."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, document_id):
+        document = Document.objects.filter(id=document_id, owner=request.user).first()
+        if not document:
+            return Response({"detail": "Document not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        result = processor.process(document)
+        return Response(result, status=status.HTTP_200_OK)

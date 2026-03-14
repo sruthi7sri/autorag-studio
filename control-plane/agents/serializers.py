@@ -115,7 +115,7 @@ class DocumentUploadSerializer(serializers.ModelSerializer):
             owner=request.user,
             agent_id=agent_id,
             title=validated_data.get("title") or uploaded_file.name,
-            status=Document.Status.QUEUED,
+            status=Document.Status.UPLOADED,
             content_hash=content_hash,
             mime_type=getattr(uploaded_file, "content_type", "") or "",
             size_bytes=uploaded_file.size or 0,
@@ -137,7 +137,7 @@ class DocumentUploadSerializer(serializers.ModelSerializer):
             raise
 
         document.file = f"{bucket}/{key}"
-        document.status = Document.Status.PROCESSED
+        document.status = Document.Status.UPLOADED
         document.save(update_fields=["file", "status", "updated_at"])
 
         return document
@@ -154,6 +154,8 @@ class DocumentListSerializer(serializers.ModelSerializer):
             "title",
             "status",
             "file",
+            "text_extracted_at",
+            "processing_error",
             "created_at",
             "updated_at",
         ]

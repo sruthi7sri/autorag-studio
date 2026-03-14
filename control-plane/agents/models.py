@@ -141,8 +141,9 @@ class Agent(models.Model):
 class Document(models.Model):
 
     class Status(models.TextChoices):
-        QUEUED = "queued", "Queued"
-        PROCESSED = "processed", "Processed"
+        UPLOADED = "uploaded", "Uploaded"
+        PROCESSING = "processing", "Processing"
+        EMBEDDED = "embedded", "Embedded"
         FAILED = "failed", "Failed"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -169,11 +170,14 @@ class Document(models.Model):
     status = models.CharField(
         max_length=16,
         choices=Status.choices,
-        default=Status.QUEUED,
+        default=Status.UPLOADED,
         db_index=True,
     )
 
     file = models.FileField(upload_to=document_upload_path)
+    extracted_text = models.TextField(blank=True, default="")
+    text_extracted_at = models.DateTimeField(blank=True, null=True)
+    processing_error = models.TextField(blank=True, null=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
