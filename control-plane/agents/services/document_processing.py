@@ -1,5 +1,7 @@
 import io
+import logging
 import re
+import threading
 from pathlib import Path
 
 from django.utils import timezone
@@ -17,6 +19,10 @@ class DocumentProcessor:
     """Download, extract, and normalize document text before chunking."""
 
     def process(self, document) -> dict[str, object]:
+        document.status = document.Status.PROCESSING
+        document.processing_error = None
+        document.save(update_fields=["status", "processing_error", "updated_at"])
+
         try:
             payload, bucket, key = download_document_from_s3(file_reference=document.file.name)
             extracted_text = self._extract_text(document, payload)
@@ -29,7 +35,7 @@ class DocumentProcessor:
             document.save(update_fields=["status", "processing_error", "updated_at"])
             raise
 
-        document.status = document.Status.PROCESSING
+        document.status = document.Status.EMBEDDED
         document.extracted_text = normalized_text
         document.text_extracted_at = timezone.now()
         document.processing_error = None
@@ -89,3 +95,36 @@ class DocumentProcessor:
         if isinstance(detail, list):
             return " ".join(str(item) for item in detail)
         return str(detail)
+
+
+logger = logging.getLogger(__name__)
+
+
+def _process_document_in_background(document_id: str) -> None:
+    # Local background worker for dev/test. In production this should be a real queue worker.
+    from agents.models import Document
+
+    document = Document.objects.filter(id=document_id).first()
+    if not document:
+        logger.warning("Document %s not found for background processing", document_id)
+        return
+
+    processor = DocumentProcessor()
+    try:
+        processor.process(document)
+    except ValidationError as exc:
+        logger.warning("Document %s processing failed: %s", document_id, exc)
+    except Exception as exc:  # pragma: no cover
+        document.status = document.Status.FAILED
+        document.processing_error = str(exc)
+        document.save(update_fields=["status", "processing_error", "updated_at"])
+        logger.exception("Unexpected processing error for document %s", document_id)
+
+
+def queue_document_processing(document_id: str) -> None:
+    worker = threading.Thread(
+        target=_process_document_in_background,
+        args=(str(document_id),),
+        daemon=True,
+    )
+    worker.start()

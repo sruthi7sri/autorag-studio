@@ -5,7 +5,7 @@ from rest_framework import status
 
 from .models import Document
 from .serializers import DocumentUploadSerializer, DocumentListSerializer
-from .services.document_processing import DocumentProcessor
+from .services.document_processing import DocumentProcessor, queue_document_processing
 
 processor = DocumentProcessor()
 
@@ -29,11 +29,13 @@ class DocumentUploadView(APIView):
 
         # 🔐 Force owner from server side (never trust client)
         document = serializer.save(owner=request.user)
+        queue_document_processing(document.id)
 
         return Response(
             {
                 "id": str(document.id),
                 "status": document.status,
+                "queued_for_processing": True,
                 "created_at": document.created_at,
             },
             status=status.HTTP_201_CREATED,
