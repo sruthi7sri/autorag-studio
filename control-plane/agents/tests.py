@@ -7,6 +7,8 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from .models import Agent, Document
+from .services.chunking import DocumentChunker
+from .services.embeddings import EmbeddingRecord, EmbeddingService
 
 
 class AuthAndOwnershipTests(APITestCase):
@@ -84,13 +86,19 @@ class DocumentIngestionTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access']}")
 
+    @patch("agents.views_documents.queue_document_processing")
     @patch("agents.serializers.upload_document_to_s3")
-    def test_document_upload_stays_uploaded_after_s3_persist(self, upload_document_to_s3):
+    def test_document_upload_stays_uploaded_after_s3_persist(
+        self,
+        upload_document_to_s3,
+        queue_document_processing,
+    ):
         upload_document_to_s3.return_value = (
             "docs-bucket",
             "agent-123/documents/test.txt",
             "s3://docs-bucket/agent-123/documents/test.txt",
         )
+        queue_document_processing.return_value = None
         self._login()
 
         uploaded = SimpleUploadedFile(
@@ -110,13 +118,32 @@ class DocumentIngestionTests(APITestCase):
         self.assertEqual(document.status, Document.Status.UPLOADED)
         self.assertEqual(document.file.name, "docs-bucket/agent-123/documents/test.txt")
 
+    @patch("agents.services.document_processing.EmbeddingService.embed_chunks")
     @patch("agents.services.document_processing.download_document_from_s3")
-    def test_processing_endpoint_extracts_and_normalizes_text(self, download_document_from_s3):
+    def test_processing_endpoint_extracts_and_normalizes_text(
+        self,
+        download_document_from_s3,
+        embed_chunks,
+    ):
         download_document_from_s3.return_value = (
             b"  First line  \r\n\r\nSecond\t\tline  \r\n\r\n\r\nThird line  ",
             "docs-bucket",
             "agent-123/documents/test.txt",
         )
+        embed_chunks.side_effect = lambda chunks: [
+            EmbeddingRecord(
+                chunk_index=chunk.index,
+                text=chunk.text,
+                token_count=chunk.token_count,
+                overlap_tokens=chunk.overlap_tokens,
+                source_unit_start=chunk.source_unit_start,
+                source_unit_end=chunk.source_unit_end,
+                embedding=[0.1, 0.2, 0.3],
+                model_name="sentence-transformers/test-local-model",
+                dimension=3,
+            )
+            for chunk in chunks
+        ]
         self._login()
         document = Document.objects.create(
             owner=self.user,
@@ -133,11 +160,22 @@ class DocumentIngestionTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         document.refresh_from_db()
-        self.assertEqual(document.status, Document.Status.PROCESSING)
+        self.assertEqual(document.status, Document.Status.EMBEDDED)
         self.assertEqual(document.extracted_text, "First line\n\nSecond line\n\nThird line")
         self.assertIsNotNone(document.text_extracted_at)
+        self.assertEqual(document.chunk_count, 1)
+        self.assertEqual(document.embedding_dimension, 3)
+        self.assertEqual(
+            document.embedding_model,
+            "sentence-transformers/all-MiniLM-L6-v2",
+        )
+        self.assertIsNotNone(document.embeddings_generated_at)
         self.assertIsNone(document.processing_error)
-        self.assertTrue(response.data["ready_for_embedding"])
+        self.assertEqual(response.data["chunk_count"], 1)
+        self.assertEqual(response.data["embedding_count"], 1)
+        self.assertEqual(response.data["embedding_dimension"], 3)
+        self.assertTrue(response.data["embedded"])
+        self.assertFalse(response.data["ready_for_embedding"])
 
     def test_processing_endpoint_preserves_owner_isolation(self):
         self._login(username="intruder")
@@ -155,3 +193,48 @@ class DocumentIngestionTests(APITestCase):
         response = self.client.post(f"/api/documents/{document.id}/process/")
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+
+class ChunkingUtilityTests(APITestCase):
+    def test_chunker_builds_overlapping_semantic_chunks(self):
+        paragraphs = []
+        for index in range(1, 13):
+            words = " ".join(f"topic{index}_word{word}" for word in range(60))
+            paragraphs.append(f"Paragraph {index}. {words}.")
+
+        text = "\n\n".join(paragraphs)
+        chunks = DocumentChunker().chunk_text(text)
+
+        self.assertEqual(len(chunks), 2)
+        self.assertLessEqual(chunks[0].token_count, 500)
+        self.assertGreaterEqual(chunks[1].overlap_tokens, 100)
+        self.assertIn("Paragraph 7.", chunks[0].text)
+        self.assertIn("Paragraph 6.", chunks[1].text)
+        self.assertIn("Paragraph 12.", chunks[1].text)
+
+
+class EmbeddingUtilityTests(APITestCase):
+    def test_embedding_service_returns_vectors_with_chunk_metadata(self):
+        class FakeEmbeddingModel:
+            def encode(self, texts, convert_to_numpy=False, show_progress_bar=False):
+                return [[index + 0.5, len(text.split())] for index, text in enumerate(texts)]
+
+        chunks = [
+            chunk
+            for chunk in DocumentChunker().chunk_text(
+                "Alpha sentence one. Alpha sentence two.\n\nBeta sentence one. Beta sentence two."
+            )
+        ]
+
+        embeddings = EmbeddingService(
+            model_name="local-testing-model",
+            model=FakeEmbeddingModel(),
+        ).embed_chunks(chunks)
+
+        self.assertEqual(len(embeddings), len(chunks))
+        self.assertEqual(embeddings[0].model_name, "local-testing-model")
+        self.assertEqual(embeddings[0].dimension, 2)
+        self.assertEqual(
+            embeddings[0].to_dict(include_text=False)["source_unit_start"],
+            chunks[0].source_unit_start,
+        )

@@ -177,6 +177,10 @@ class Document(models.Model):
     file = models.FileField(upload_to=document_upload_path)
     extracted_text = models.TextField(blank=True, default="")
     text_extracted_at = models.DateTimeField(blank=True, null=True)
+    chunk_count = models.IntegerField(default=0)
+    embedding_model = models.CharField(max_length=255, blank=True, default="")
+    embedding_dimension = models.IntegerField(default=0)
+    embeddings_generated_at = models.DateTimeField(blank=True, null=True)
     processing_error = models.TextField(blank=True, null=True)
 
     created_at = models.DateTimeField(auto_now_add=True)

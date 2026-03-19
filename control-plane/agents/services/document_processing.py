@@ -7,6 +7,8 @@ from pathlib import Path
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from .chunking import DocumentChunker
+from .embeddings import EmbeddingService
 from .storage import download_document_from_s3
 
 try:
@@ -16,12 +18,34 @@ except Exception:  # pragma: no cover - explicit runtime check below
 
 
 class DocumentProcessor:
-    """Download, extract, and normalize document text before chunking."""
+    """Download, extract, chunk, and embed documents for retrieval."""
+
+    def __init__(
+        self,
+        chunker: DocumentChunker | None = None,
+        embedding_service: EmbeddingService | None = None,
+    ) -> None:
+        self.chunker = chunker or DocumentChunker()
+        self.embedding_service = embedding_service or EmbeddingService()
 
     def process(self, document) -> dict[str, object]:
         document.status = document.Status.PROCESSING
         document.processing_error = None
-        document.save(update_fields=["status", "processing_error", "updated_at"])
+        document.chunk_count = 0
+        document.embedding_model = ""
+        document.embedding_dimension = 0
+        document.embeddings_generated_at = None
+        document.save(
+            update_fields=[
+                "status",
+                "processing_error",
+                "chunk_count",
+                "embedding_model",
+                "embedding_dimension",
+                "embeddings_generated_at",
+                "updated_at",
+            ]
+        )
 
         try:
             payload, bucket, key = download_document_from_s3(file_reference=document.file.name)
@@ -29,21 +53,47 @@ class DocumentProcessor:
             normalized_text = self._normalize_text(extracted_text)
             if not normalized_text:
                 raise ValidationError("No extractable text found in the document.")
+            chunks = self.chunker.chunk_text(normalized_text)
+            if not chunks:
+                raise ValidationError("Chunking produced no retrievable text windows.")
+            embeddings = self.embedding_service.embed_chunks(chunks)
+            if len(embeddings) != len(chunks):
+                raise ValidationError("Embedding generation returned an unexpected chunk count.")
         except ValidationError as exc:
             document.status = document.Status.FAILED
             document.processing_error = self._format_error(exc)
-            document.save(update_fields=["status", "processing_error", "updated_at"])
+            document.save(
+                update_fields=[
+                    "status",
+                    "processing_error",
+                    "chunk_count",
+                    "embedding_model",
+                    "embedding_dimension",
+                    "embeddings_generated_at",
+                    "updated_at",
+                ]
+            )
             raise
 
+        processed_at = timezone.now()
+        embedding_dimension = embeddings[0].dimension if embeddings else 0
         document.status = document.Status.EMBEDDED
         document.extracted_text = normalized_text
-        document.text_extracted_at = timezone.now()
+        document.text_extracted_at = processed_at
+        document.chunk_count = len(chunks)
+        document.embedding_model = self.embedding_service.model_name
+        document.embedding_dimension = embedding_dimension
+        document.embeddings_generated_at = processed_at
         document.processing_error = None
         document.save(
             update_fields=[
                 "status",
                 "extracted_text",
                 "text_extracted_at",
+                "chunk_count",
+                "embedding_model",
+                "embedding_dimension",
+                "embeddings_generated_at",
                 "processing_error",
                 "updated_at",
             ]
@@ -55,7 +105,18 @@ class DocumentProcessor:
             "storage_bucket": bucket,
             "storage_key": key,
             "characters_extracted": len(normalized_text),
-            "ready_for_embedding": True,
+            "chunk_count": len(chunks),
+            "chunking": {
+                "target_tokens": self.chunker.config.target_tokens,
+                "overlap_tokens": self.chunker.config.overlap_tokens,
+            },
+            "chunks": [chunk.to_dict() for chunk in chunks],
+            "embedding_count": len(embeddings),
+            "embedding_model": self.embedding_service.model_name,
+            "embedding_dimension": embedding_dimension,
+            "embeddings": [embedding.to_dict() for embedding in embeddings],
+            "ready_for_embedding": False,
+            "embedded": True,
         }
 
     def _extract_text(self, document, payload: bytes) -> str:
