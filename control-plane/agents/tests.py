@@ -1,4 +1,5 @@
 from unittest.mock import patch
+from pathlib import Path
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -9,6 +10,7 @@ from rest_framework.test import APITestCase
 from .models import Agent, Document
 from .services.chunking import DocumentChunker
 from .services.embeddings import EmbeddingRecord, EmbeddingService
+from .services.vector_store import ChunkEmbeddingRecord, LocalFileVectorStore
 
 
 class AuthAndOwnershipTests(APITestCase):
@@ -238,3 +240,58 @@ class EmbeddingUtilityTests(APITestCase):
             embeddings[0].to_dict(include_text=False)["source_unit_start"],
             chunks[0].source_unit_start,
         )
+
+
+class VectorStoreInterfaceTests(APITestCase):
+    def test_local_vector_store_keeps_agent_isolation_and_metadata(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp_dir:
+            store = LocalFileVectorStore(base_path=Path(tmp_dir))
+            record_a = ChunkEmbeddingRecord(
+                agent_id="agent-a",
+                document_id="doc-1",
+                chunk_index=0,
+                chunk_text="alpha chunk",
+                embedding=[0.1, 0.2],
+                token_count=42,
+                overlap_tokens=10,
+                source_unit_start=0,
+                source_unit_end=1,
+                model_name="local-model",
+                embedding_dimension=2,
+            )
+            record_b = ChunkEmbeddingRecord(
+                agent_id="agent-b",
+                document_id="doc-2",
+                chunk_index=3,
+                chunk_text="beta chunk",
+                embedding=[0.9, 0.8],
+                token_count=39,
+                overlap_tokens=10,
+                source_unit_start=2,
+                source_unit_end=4,
+                model_name="local-model",
+                embedding_dimension=2,
+            )
+
+            result_a = store.upsert_embeddings("agent-a", [record_a])
+            result_b = store.upsert_embeddings("agent-b", [record_b])
+
+            self.assertIn("agent-agent-a/embeddings.jsonl", result_a["index_path"])
+            self.assertIn("agent-agent-b/embeddings.jsonl", result_b["index_path"])
+
+            with open(result_a["index_path"], encoding="utf-8") as f_a:
+                line_a = f_a.readline()
+            with open(result_b["index_path"], encoding="utf-8") as f_b:
+                line_b = f_b.readline()
+
+            self.assertIn('"agent_id": "agent-a"', line_a)
+            self.assertIn('"document_id": "doc-1"', line_a)
+            self.assertIn('"chunk_text": "alpha chunk"', line_a)
+            self.assertIn('"chunk_index": 0', line_a)
+
+            self.assertIn('"agent_id": "agent-b"', line_b)
+            self.assertIn('"document_id": "doc-2"', line_b)
+            self.assertIn('"chunk_text": "beta chunk"', line_b)
+            self.assertIn('"chunk_index": 3', line_b)

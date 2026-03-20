@@ -10,6 +10,7 @@ from rest_framework.exceptions import ValidationError
 from .chunking import DocumentChunker
 from .embeddings import EmbeddingService
 from .storage import download_document_from_s3
+from .vector_store import ChunkEmbeddingRecord, LocalFileVectorStore, VectorStore
 
 try:
     from pypdf import PdfReader
@@ -24,9 +25,11 @@ class DocumentProcessor:
         self,
         chunker: DocumentChunker | None = None,
         embedding_service: EmbeddingService | None = None,
+        vector_store: VectorStore | None = None,
     ) -> None:
         self.chunker = chunker or DocumentChunker()
         self.embedding_service = embedding_service or EmbeddingService()
+        self.vector_store = vector_store or LocalFileVectorStore()
 
     def process(self, document) -> dict[str, object]:
         document.status = document.Status.PROCESSING
@@ -59,6 +62,27 @@ class DocumentProcessor:
             embeddings = self.embedding_service.embed_chunks(chunks)
             if len(embeddings) != len(chunks):
                 raise ValidationError("Embedding generation returned an unexpected chunk count.")
+
+            records = [
+                ChunkEmbeddingRecord(
+                    agent_id=str(document.agent_id),
+                    document_id=str(document.id),
+                    chunk_index=embedding.chunk_index,
+                    chunk_text=embedding.text,
+                    embedding=embedding.embedding,
+                    token_count=embedding.token_count,
+                    overlap_tokens=embedding.overlap_tokens,
+                    source_unit_start=embedding.source_unit_start,
+                    source_unit_end=embedding.source_unit_end,
+                    model_name=embedding.model_name,
+                    embedding_dimension=embedding.dimension,
+                )
+                for embedding in embeddings
+            ]
+            store_result = self.vector_store.upsert_embeddings(
+                agent_id=str(document.agent_id),
+                records=records,
+            )
         except ValidationError as exc:
             document.status = document.Status.FAILED
             document.processing_error = self._format_error(exc)
@@ -117,6 +141,13 @@ class DocumentProcessor:
             "embeddings": [embedding.to_dict() for embedding in embeddings],
             "ready_for_embedding": False,
             "embedded": True,
+            "vector_store": store_result,
+            "metadata_fields": [
+                "agent_id",
+                "document_id",
+                "chunk_text",
+                "chunk_index",
+            ],
         }
 
     def _extract_text(self, document, payload: bytes) -> str:
