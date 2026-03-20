@@ -10,7 +10,7 @@ from rest_framework.test import APITestCase
 from .models import Agent, Document
 from .services.chunking import DocumentChunker
 from .services.embeddings import EmbeddingRecord, EmbeddingService
-from .services.vector_store import ChunkEmbeddingRecord, LocalFileVectorStore
+from .services.vector_store import ChunkEmbeddingRecord, ChromaVectorStore, LocalFileVectorStore
 
 
 class AuthAndOwnershipTests(APITestCase):
@@ -295,3 +295,53 @@ class VectorStoreInterfaceTests(APITestCase):
             self.assertIn('"document_id": "doc-2"', line_b)
             self.assertIn('"chunk_text": "beta chunk"', line_b)
             self.assertIn('"chunk_index": 3', line_b)
+
+    def test_chroma_vector_store_uses_collection_per_agent(self):
+        class FakeCollection:
+            def __init__(self, name):
+                self.name = name
+                self.upserts = []
+
+            def upsert(self, ids, documents, embeddings, metadatas):
+                self.upserts.append(
+                    {
+                        "ids": ids,
+                        "documents": documents,
+                        "embeddings": embeddings,
+                        "metadatas": metadatas,
+                    }
+                )
+
+        class FakeClient:
+            def __init__(self):
+                self.collections = {}
+
+            def get_or_create_collection(self, name):
+                if name not in self.collections:
+                    self.collections[name] = FakeCollection(name=name)
+                return self.collections[name]
+
+        client = FakeClient()
+        store = ChromaVectorStore(client=client)
+        record = ChunkEmbeddingRecord(
+            agent_id="agent-a",
+            document_id="doc-1",
+            chunk_index=0,
+            chunk_text="alpha chunk",
+            embedding=[0.1, 0.2],
+            token_count=42,
+            overlap_tokens=10,
+            source_unit_start=0,
+            source_unit_end=1,
+            model_name="local-model",
+            embedding_dimension=2,
+        )
+
+        result_a = store.upsert_embeddings("agent-a", [record])
+        result_b = store.upsert_embeddings("agent-b", [record])
+
+        self.assertEqual(result_a["collection_name"], "agent_agent-a")
+        self.assertEqual(result_b["collection_name"], "agent_agent-b")
+        self.assertNotEqual(result_a["collection_name"], result_b["collection_name"])
+        self.assertIn("agent_agent-a", client.collections)
+        self.assertIn("agent_agent-b", client.collections)
