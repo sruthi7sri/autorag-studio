@@ -1,0 +1,228 @@
+🗓  WEEK 2 — AGENT SECURITY, STORAGE & PERMISSIONS
+(Deep Django + LocalStack + Platform Hardening)
+Time budget:
+2 people × 2 hours/day
+Security > features
+Platform maturity > speed
+🎯  WEEK 2 GOAL (Read This First)
+By the end of Week 2:
+All APIs areauthenticated
+Agents areowned, isolated, and permissioned
+Storage issecure and per-agent
+Query paths areauditable
+You can confidently say:
+🟦  DAY 1 — USER AUTHENTICATION & OWNERSHIP
+Goal
+Introducereal user identityandagent ownership.
+Darshan – Day 1 Tasks (Django Auth Core)
+Task 1: Add JWT Authentication (DRF)
+Codex Prompt
+“This platform is safe to use inside a company.”
+You are a senior backend engineer building a multi-tenant AI platform.
+Add JWT authentication to an existing Django + DRF project.
+Context:
+- Agent CRUD APIs already exist
+- No authentication yet
+Requirements:
+- Use djangorestframework-simplejwt
+- Login and refresh endpoints
+2/16/26, 8:02 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0/c/696979e8-1bf4-8332-9cb8-979eb1c06441 1/9
+📌 WHY
+AI platforms are API-driven. Tokens scale better than sessions and support service-to-service
+calls later.
+Task 2: Enforce Agent Ownership
+Codex Prompt
+Sruthi – Day 1 Tasks (Frontend Auth Integration)
+Task 1: JWT Login Flow in React
+Codex Prompt
+Task 2: Verify API Protection
+Codex Prompt
+- Protect all agent APIs
+- Explain WHY JWT is preferred over session auth for API-first systems
+Modify existing Agent APIs so that:
+- Each agent is owned by exactly one user
+- Users can only list, view, or modify their own agents
+Explain WHY ownership boundaries are critical in multi-tenant AI systems.
+Integrate JWT authentication into an existing React dashboard.
+Context:
+- Agent pages already exist
+- Backend now requires JWT
+Requirements:
+- Login form
+- Store access token securely
+- Attach token to Axios requests
+- Explain common frontend auth mistakes
+Test protected APIs:
+- Without JWT
+2/16/26, 8:02 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0/c/696979e8-1bf4-8332-9cb8-979eb1c06441 2/9
+✅  End of Day 1 Check
+No agent API works without JWT
+Users only see their own agents
+🟦  DAY 2 — AGENT API KEYS & PERMISSION BOUNDARIES
+Goal
+Separatehuman usersfrommachine agents.
+Darshan – Day 2 Tasks
+Task 1: Implement Per-Agent API Keys
+Codex Prompt
+📌 WHY
+Agents may be embedded into other systems. Users and agents are not the same identity.
+Task 2: Permission Layers
+Codex Prompt
+- With invalid JWT
+- With valid JWT
+Explain how missing auth can cause cross-agent data leaks.
+Extend the Agent model to support per-agent API keys.
+Requirements:
+- Generate cryptographically secure API keys
+- Store only hashed versions
+- Ability to rotate keys
+- Explain WHY agents need API keys even if users are authenticated
+Implement permission logic so that:
+- JWT tokens manage agent lifecycle
+- API keys access agent query endpoints only
+2/16/26, 8:02 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0/c/696979e8-1bf4-8332-9cb8-979eb1c06441 3/9
+Sruthi – Day 2 Tasks
+Task 1: Surface API Keys in UI
+Codex Prompt
+Task 2: FastAPI API-Key Middleware
+Codex Prompt
+✅  End of Day 2 Check
+JWT ≠ API key
+RAG service accepts only valid agent keys
+🟦  DAY 3 — STORAGE ISOLATION (LOCALSTACK S3)
+Goal
+Guaranteehard data isolation.
+Explain WHY separating permission scopes reduces blast radius.
+Update the React dashboard to:
+- Display agent API key once on creation
+- Support key regeneration
+- Explain how API keys should and should not be exposed in UIs
+Add API-key authentication middleware to FastAPI.
+Context:
+- FastAPI is the RAG execution service
+- Django is the control plane
+Requirements:
+- Validate agent API key
+- Reject invalid keys
+- Explain WHY execution services must not trust user JWTs
+2/16/26, 8:02 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0/c/696979e8-1bf4-8332-9cb8-979eb1c06441 4/9
+Sruthi – Day 3 Tasks (AWS Pattern Deep Dive)
+Task 1: Per-Agent Storage Strategy
+Codex Prompt
+📌 WHY
+Storage mistakes are the #1 cause of data breaches.
+Task 2: Secure Upload Pipeline
+Codex Prompt
+Darshan – Day 3 Tasks
+Task 1: Document Ownership Enforcement
+Codex Prompt
+Task 2: Access Control + Logging
+Codex Prompt
+Using LocalStack S3, design a storage strategy where:
+- Each agent has its own bucket or prefix
+- Documents are not shared across agents
+- Explain real AWS best practices for tenant isolation
+Implement a secure upload flow:
+- Django verifies agent ownership
+- Files uploaded to LocalStack S3
+- Metadata saved in DB
+Explain how insecure uploads break AI trust.
+Enhance the Document model so that:
+- Each document belongs to exactly one agent
+- Status (uploaded, processed, failed) is tracked
+Explain WHY document metadata integrity is critical for RAG.
+2/16/26, 8:02 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0/c/696979e8-1bf4-8332-9cb8-979eb1c06441 5/9
+✅  End of Day 3 Check
+Files stored per agent
+No cross-agent access possible
+Metadata matches storage
+🟦  DAY 4 — QUERY PATH SECURITY & AUDITABILITY
+Goal
+Every AI answer must betraceable.
+Darshan – Day 4 Tasks
+Task 1: QueryLog Model
+Codex Prompt
+Task 2: Secure Query Endpoint
+Codex Prompt
+Add access checks so:
+- Documents cannot be accessed across agents
+- Violations are logged
+Explain how audit logs protect AI platforms legally.
+Implement a QueryLog model capturing:
+- Agent ID
+- Query text
+- Timestamp
+- Latency
+- Retrieved document IDs
+Explain WHY traceability is required for enterprise AI.
+Secure the query endpoint so that:
+- Agent API key is mandatory
+- Only agent-owned data is queried
+2/16/26, 8:02 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0/c/696979e8-1bf4-8332-9cb8-979eb1c06441 6/9
+Sruthi – Day 4 Tasks
+Task 1: Control Plane Validation
+Codex Prompt
+Task 2: Query History UI
+Codex Prompt
+✅  End of Day 4 Check
+Every query is logged
+Logs are agent-scoped
+No blind AI responses
+🟦  DAY 5 — SECURITY REVIEW & PLATFORM STORY
+Goal
+Be able todefend your design confidently.
+Explain how isolation prevents hallucination amplification.
+Implement a flow where:
+- FastAPI validates agent API key with Django
+- Retrieves agent metadata before execution
+Explain WHY execution planes must trust control planes.
+Add a UI page showing:
+- Recent queries
+- Timestamps
+- Status
+Explain how transparency builds user trust in AI.
+2/16/26, 8:02 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0/c/696979e8-1bf4-8332-9cb8-979eb1c06441 7/9
+BOTH – Joint Tasks
+Task 1: Threat Modeling
+Codex Prompt
+Task 2: README Security Section
+Codex Prompt
+Task 3: Self-Assessment (Mandatory)
+Each of you must answer confidently:
+Why JWT for users?
+Why API keys for agents?
+Why isolate storage?
+Why log every query?
+If not → revisit that day.
+✅  WEEK 2 FINAL DELIVERABLES
+✔  JWT-secured platform
+✔  Agent-level API keys
+Act as a security architect.
+Threat-model AutoRAG Studio.
+Cover:
+- Unauthorized access
+- Data leakage
+- API abuse
+- Prompt injection
+Explain how current design mitigates each risk.
+Update README to include:
+- Authentication layers
+- Agent isolation
+- Storage security
+- Auditability
+Write it for a technical recruiter.
+2/16/26, 8:02 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0/c/696979e8-1bf4-8332-9cb8-979eb1c06441 8/9
+✔  Isolated storage (LocalStack)
+✔  Auditable query paths
+✔  Strong security story
+✔  Clean, defensible architecture
+2/16/26, 8:02 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0/c/696979e8-1bf4-8332-9cb8-979eb1c06441 9/9

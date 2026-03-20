@@ -1,0 +1,219 @@
+WEEK 3 — RAG CORE IMPLEMENTATION
+(Embeddings, Vector Search, and LLM Orchestration)
+Time budget:
+2 people × 2 hours/day
+Focus: correctness > speed
+🎯  WEEK 3 GOAL (Read This First)
+By the end of Week 3:
+Uploaded documents areprocessed into embeddings
+Each agent has its ownvector index
+Queries retrieverelevant document chunks
+LLM responses aregrounded in retrieved context
+The system performstrue Retrieval-Augmented Generation
+You will now be able to say:
+🟦  DAY 1 — DOCUMENT INGESTION PIPELINE
+Goal
+Convert uploaded documents intoclean text for processing.
+Darshan – Day 1 Tasks
+Task 1: Document Processing Service
+Codex Prompt
+“Users can upload documents and ask questions — the platform retrieves relevant context
+and generates answers using a local LLM.”
+You are implementing the document ingestion pipeline for a RAG system
+Context:
+- Documents are already uploaded to LocalStack S3
+- Document metadata exists in Django
+Implement a Python service that:
+- Downloads documents from S3
+- Extracts text from PDF and TXT files
+- Normalizes whitespace and formatting
+Explain:
+📌  WHY
+Poor text extraction leads tobad embeddings and bad retrieval.
+Task 2: Processing Status Update
+Codex Prompt
+Sruthi – Day 1 Tasks
+Task 1: Upload → Processing Trigger
+Codex Prompt
+Task 2: Processing Status UI
+Codex Prompt
+- Why clean text extraction is critical before chunking
+- Common problems in document parsing for RAG systems
+Extend the Document model workflow so that:
+Statuses include:
+- uploaded
+- processing
+- embedded
+- failed
+Update status after text extraction completes.
+Explain why ingestion pipelines must track document states.
+Implement a flow where:
+After a document upload:
+- Django triggers the ingestion pipeline
+- Document is queued for processing
+Explain how event-driven pipelines improve AI system reliability.
+Update the React dashboard to show:
+- Document upload status
+- Processing progress
+- Error states
+✅  End of Day 1 Check
+Uploaded document → text extracted
+Document status updates correctly
+🟦  DAY 2 — TEXT CHUNKING & EMBEDDING GENERATION
+Goal
+Prepare document chunks and convert them to embeddings.
+Darshan – Day 2 Tasks
+Task 1: Chunking Strategy
+Codex Prompt
+📌  WHY
+Retrieval quality depends heavily on chunk design.
+Task 2: Embedding Generation
+Codex Prompt
+Explain why visibility is important for AI pipelines.
+Implement a document chunking utility for RAG.
+Requirements:
+- Split text into chunks of ~500 tokens
+- Overlap chunks by ~100 tokens
+- Preserve semantic boundaries
+Explain:
+- Why chunk size impacts retrieval quality
+- Why chunk overlap is important
+Use SentenceTransformers to generate embeddings for each chunk.
+Requirements:
+- Load a local embedding model
+- Convert text chunks to vectors
+- Return embeddings with metadata
+Sruthi – Day 2 Tasks
+Task 1: Embedding Storage Interface
+Codex Prompt
+Task 2: Metadata Tracking
+Codex Prompt
+✅  End of Day 2 Check
+Documents become chunk embeddings
+Metadata stored with embeddings
+🟦  DAY 3 — VECTOR DATABASE INTEGRATION
+Goal
+Enablesemantic retrieval.
+Darshan – Day 3 Tasks
+Explainwhylocalembeddingsenablezerocostdevelopment
+Design a vector storage interface that:
+- Accepts embeddings and metadata
+- Supports per-agent vector indexes
+Explain why vector storage must be agent-isolated.
+Store the following metadata for each chunk:
+- Agent ID
+- Document ID
+- Chunk text
+- Chunk index
+Explain how metadata enables explainable AI responses.
+Task 1: ChromaDB Integration
+Codex Prompt
+Task 2: Retrieval Function
+Codex Prompt
+Sruthi – Day 3 Tasks
+Task 1: Agent-Level Vector Isolation
+Codex Prompt
+Task 2: Retrieval Testing Endpoint
+Codex Prompt
+Integrate ChromaDB as the vector database.
+Requirements:
+- Create a collection per agent
+- Insert embeddings with metadata
+- Persist locally
+Explain why vector databases are required for semantic search.
+Implement a similarity search function that:
+- Converts user query to embedding
+- Retrieves top-k most similar chunks
+- Returns chunk text and metadata
+Explain why cosine similarity works for embedding search.
+Ensure each agent has its own ChromaDB collection.
+Explain:
+- Why vector isolation prevents data leakage
+- How this mirrors enterprise multi-tenant design
+Add a FastAPI endpoint that:
+✅  End of Day 3 Check
+Queries return relevant document chunks
+🟦  DAY 4 — LLM INTEGRATION & RAG PROMPTING
+Goal
+Combineretrieval + generation.
+Darshan – Day 4 Tasks
+Task 1: RAG Prompt Builder
+Codex Prompt
+Task 2: Local LLM Integration
+Codex Prompt
+- Accepts a query
+- Returns top retrieved document chunks
+- Does NOT call an LLM yet
+Explain why retrieval should be tested independently before generatio
+Implement a prompt builder for RAG.
+Input:
+- user query
+- retrieved document chunks
+Output:
+A structured prompt that instructs the LLM to answer using the contex
+Explain why prompt structure affects factual accuracy.
+Integrate a local LLM provider such as Ollama.
+Requirements:
+- Send constructed prompt
+- Receive generated answer
+Sruthi – Day 4 Tasks
+Task 1: End-to-End Query Endpoint
+Codex Prompt
+Task 2: Frontend Chat Interface
+Codex Prompt
+✅  End of Day 4 Check
+Ask a question → get grounded answer
+🟦  DAY 5 — EVALUATION & RAG QUALITY
+Goal
+Make the systemreliable.
+Darshan – Day 5 Tasks
+Implement a FastAPI endpoint:
+POST /query
+Flow:
+1. Validate agent API key
+2. Retrieve relevant chunks
+3. Construct RAG prompt
+4. Generate answer with LLM
+Explain how this endpoint represents the RAG pipeline.
+Create a simple chat interface in React where:
+- User sends query
+- Response from RAG endpoint is displayed
+Explain why conversational interfaces improve AI usability.
+Task 1: Retrieval Debug Logs
+Codex Prompt
+Task 2: Latency Measurement
+Codex Prompt
+Sruthi – Day 5 Tasks
+Task 1: Display Retrieved Sources
+Codex Prompt
+Task 2: Test Multiple Agents
+Codex Prompt
+Log retrieved document chunks for each query.
+Explain why retrieval transparency is critical for debugging RAG syst
+Measure time spent in:
+- Retrieval
+- LLM generation
+Explain how latency impacts user experience.
+Update the chat UI to show:
+- Which documents were used
+- Chunk excerpts
+Explain how source attribution builds trust in AI answers.
+Test the system with multiple agents.
+Ensure:
+- Queries retrieve only that agent's documents
+- No cross-agent leakage occurs
+✅  WEEK 3 FINAL DELIVERABLES
+✔  Document ingestion pipeline
+✔  Chunking + embeddings
+✔  ChromaDB vector search
+✔  Local LLM integration
+✔  Fully working RAG queries
+🧠  Mentor Note
+Weeks 1–2 built theAI platform.
+Week 3 builds theAI brain.
+At the end of this week, AutoRAG Studio becomes areal AI product.
+If you'd like, I can also give you themost important diagrams you should draw after Week 3:
+1. RAG data flow diagram
+2. Agent isolation architecture
+3. Control plane vs execution plane diagram
+These diagrams will make yourresume project look 10× strongerin interviews.

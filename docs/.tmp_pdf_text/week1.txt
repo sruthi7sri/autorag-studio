@@ -1,0 +1,233 @@
+🗓  WEEK 1 — FOUNDATION & SHARED MENTAL MODEL
+Time budget:
+2 people × 2 hours/day
+Outcome > speed
+No silos, no shortcuts
+🎯  WEEK 1 GOAL (Read This First)
+By the end of Week 1:
+Both of you canrun every service locally
+Both understandWHY each component exists
+You have aworking agent lifecycle skeleton
+No RAG yet —platform first
+🟦  DAY 1 — SYSTEM BOOTSTRAP & SHARED LANGUAGE
+Goal
+Everyone can runDjango + FastAPI + React + LocalStack + n8nlocally.
+Darshan – Day 1 Tasks
+Task 1: Create Django Control Plane
+Codex Prompt
+📌 WHY Darshan does this
+Django will be thebrain of the platform
+Darshan already knows Django → confidence anchor
+❗ If Week 1 is shaky, RAG will collapse later.
+You are a senior backend engineer.
+Create a Django project named "control_plane" with Django REST Framework.
+Requirements:
+- Python 3.11
+- Use virtualenv
+- Enable Django REST Framework
+- Create a base app called "agents"
+- Do NOT add business logic yet
+- Explain WHY each setting is added
+1/19/26, 8:59 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0-darshan/c/696979e8-1bf4-8332-9cb8-979eb1c06441 1/8
+Task 2: Run Django Admin
+Codex Prompt
+Sruthi – Day 1 Tasks
+Task 1: Setup LocalStack Environment
+Codex Prompt
+📌 WHY Sruthi does this
+LocalStack = AWS without cost
+She becomes fluent in AWSpatterns, not consoles
+Task 2: Setup n8n
+Codex Prompt
+✅  End of Day 1 Check
+Extend the Django project:
+- Create a superuser
+- Enable Django admin
+- Confirm admin panel works
+- Explain how admin will be used in an AI platform
+You are a cloud engineer mentoring a beginner.
+Setup LocalStack using Docker.
+Requirements:
+- Enable S3, Lambda, IAM
+- Provide docker-compose.yml
+- Explain WHAT LocalStack simulates and WHAT it does NOT
+- Show how to verify S3 is running using AWS CLI
+Setup n8n locally using Docker.
+Explain:
+- Why n8n is useful in AI systems
+- How it differs from cron jobs
+- How it will later connect to Django and FastAPI
+1/19/26, 8:59 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0-darshan/c/696979e8-1bf4-8332-9cb8-979eb1c06441 2/8
+Both should be able to say:
+“I know why Django exists”
+“I know why LocalStack exists”
+“I know why n8n exists”
+If not —repeat Day 1.
+🟦  DAY 2 — FASTAPI + FRONTEND SCAFFOLD
+Goal
+Execution engine + UI shell exists.
+Darshan – Day 2 Tasks
+Task 1: Create FastAPI RAG Service Skeleton
+Codex Prompt
+📌 WHY
+RAG = async, stateless, compute-heavy
+Separation prevents auth + embeddings scaling together
+Task 2: Run Swagger UI
+Codex Prompt
+Sruthi – Day 2 Tasks
+Task 1: React App Scaffold
+You are designing an AI execution service.
+Create a FastAPI project named "rag_service".
+Requirements:
+- Health check endpoint
+- Folder structure for routes, services, utils
+- No AI logic yet
+- Explain WHY FastAPI is better than Django for RAG workloads
+Add OpenAPI documentation to the FastAPI app.
+Explain how OpenAPI helps frontend-backend coordination.
+1/19/26, 8:59 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0-darshan/c/696979e8-1bf4-8332-9cb8-979eb1c06441 3/8
+Codex Prompt
+Task 2: Connect React → Django Health Check
+Codex Prompt
+✅  End of Day 2 Check
+Django + FastAPI + React all run
+React can hit Django API
+Swagger UI visible
+🟦  DAY 3 — DATA MODELS & API CONTRACTS (THINKING
+DAY)
+Goal
+Design before code.
+BOTH – Shared Task (Together)
+Task 1: Finalize Data Models
+Codex Prompt
+Create a React app for an internal platform dashboard.
+Requirements:
+- Pages: Agents, Uploads, Chat (empty for now)
+- Axios setup for API calls
+- Tailwind CSS
+- Explain how frontend fits into AI platforms
+Add a health check endpoint in Django.
+Call it from React using Axios.
+Explain how frontend-backend contracts reduce AI bugs.
+Act as a staff engineer.
+Design data models for:
+- User
+1/19/26, 8:59 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0-darshan/c/696979e8-1bf4-8332-9cb8-979eb1c06441 4/8
+📌 WHY
+Bad data models = dead AI systems
+Darshan – Day 3 Tasks
+Task 2: Implement Django Models
+Codex Prompt
+Sruthi – Day 3 Tasks
+Task 2: Write API Contract Document
+Codex Prompt
+- Agent
+- Document
+- QueryLog
+Requirements:
+- Multi-agent isolation
+- Security-aware fields
+- Explain WHY each field exists
+Implement the finalized data models using Django ORM.
+Add admin registration.
+Explain how Django ORM helps platform scalability.
+Write an API contract (Markdown) for:
+- Create Agent
+- List Agents
+- Upload Document
+- Query Agent
+Include:
+- Request schema
+- Response schema
+- Error cases
+Explain WHY API contracts matter in distributed AI systems.
+1/19/26, 8:59 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0-darshan/c/696979e8-1bf4-8332-9cb8-979eb1c06441 5/8
+✅  End of Day 3 Check
+Models exist
+API contracts written
+Everyone agrees on shape of data
+🟦  DAY 4 — AGENT LIFECYCLE (CORE PLATFORM
+FEATURE)
+Goal
+Agents can be created and listed.
+Darshan – Day 4 Tasks
+Task 1: Agent CRUD APIs
+Codex Prompt
+Sruthi – Day 4 Tasks
+Task 1: Frontend Agent Management
+Codex Prompt
+Implement Agent CRUD APIs using Django REST Framework.
+Requirements:
+- Create agent
+- List agents by user
+- Generate API key per agent
+- Explain WHY per-agent API keys matter in AI platforms
+Create React UI for:
+- Creating an agent
+- Listing agents
+Explain:
+- How frontend state maps to backend agents
+- Why agents are first-class objects
+1/19/26, 8:59 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0-darshan/c/696979e8-1bf4-8332-9cb8-979eb1c06441 6/8
+Task 2: LocalStack S3 Bucket Creation
+Codex Prompt
+✅  End of Day 4 Check
+Agent created via UI
+Stored in DB
+API key generated
+S3 bucket exists (local)
+🟦  DAY 5 — ARCHITECTURE STORY & CLEANUP
+Goal
+You canexplain the system to a recruiter.
+BOTH – Joint Tasks
+Task 1: Architecture Diagram
+Codex Prompt
+(You can draw this by hand or use draw.io.)
+Task 2: README (Golden Document)
+Codex Prompt
+Using LocalStack:
+- Create S3 bucket per agent
+- Show AWS CLI commands
+- Explain WHY per-agent storage isolation is critical
+Create a system architecture diagram description for AutoRAG Studio.
+Explain:
+- Control Plane vs Execution Plane
+- Data flow
+- Automation flow
+- Why this architecture scales
+1/19/26, 8:59 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0-darshan/c/696979e8-1bf4-8332-9cb8-979eb1c06441 7/8
+Task 3: Self-Assessment
+Each of you answers:
+Can I explainWHYDjango exists?
+Can I explainWHYFastAPI exists?
+Can I explainWHYLocalStack exists?
+Can I explainWHYagents are isolated?
+If not → revisit that section.
+✅  WEEK 1 FINAL DELIVERABLES
+✔  All services running
+✔  Agent lifecycle works
+✔  Zero cost
+✔  Shared understanding
+✔  Clean README
+🧠  Mentor Note (Important)
+Most people rush to “build RAG”.
+You are building the platform RAG needs to survive.
+Thatʼs why this project will stand out.
+Next Mentor Step
+I recommend next:
+Week 2 – Agent security, storage, and permissions (deep AWS + Django work)
+Write a README for AutoRAG Studio explaining:
+- What problem it solves
+- Architecture
+- Tech stack
+- Why each major decision was made
+Write it for a recruiter audience.
+1/19/26, 8:59 PM Darshan - AutoRAG Restart plan
+https://chatgpt.com/g/g-p-691394be6d5081919dcfaca97cc492f0-darshan/c/696979e8-1bf4-8332-9cb8-979eb1c06441 8/8

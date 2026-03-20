@@ -1,0 +1,1 @@
+{"agent_id": "3e233f82-7fcd-4074-aa6e-1d070c897d0f", "document_id": "91717256-256b-46e9-bbcf-e74cd7a21e1d", "chunk_index": 0, "chunk_text": "First line\n\nSecond line\n\nThird line", "embedding": [0.1, 0.2, 0.3], "token_count": 6, "overlap_tokens": 0, "source_unit_start": 0, "source_unit_end": 2, "model_name": "sentence-transformers/test-local-model", "embedding_dimension": 3}
