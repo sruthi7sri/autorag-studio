@@ -10,7 +10,7 @@ from rest_framework.exceptions import ValidationError
 from .chunking import DocumentChunker
 from .embeddings import EmbeddingService
 from .storage import download_document_from_s3
-from .vector_store import ChunkEmbeddingRecord, LocalFileVectorStore, VectorStore
+from .vector_store import ChromaVectorStore, ChunkEmbeddingRecord, VectorStore
 
 try:
     from pypdf import PdfReader
@@ -29,7 +29,7 @@ class DocumentProcessor:
     ) -> None:
         self.chunker = chunker or DocumentChunker()
         self.embedding_service = embedding_service or EmbeddingService()
-        self.vector_store = vector_store or LocalFileVectorStore()
+        self.vector_store = vector_store or ChromaVectorStore()
 
     def process(self, document) -> dict[str, object]:
         document.status = document.Status.PROCESSING

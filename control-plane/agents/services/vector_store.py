@@ -3,9 +3,12 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path
+import re
 
 from django.conf import settings
+from rest_framework.exceptions import ValidationError
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,91 @@ class VectorStore(ABC):
     @abstractmethod
     def upsert_embeddings(self, agent_id: str, records: list[ChunkEmbeddingRecord]) -> dict[str, object]:
         raise NotImplementedError
+
+
+def _default_chroma_path() -> Path:
+    configured = os.getenv("AUTORAG_CHROMA_PATH")
+    if configured:
+        return Path(configured).expanduser().resolve()
+
+    return (Path(settings.BASE_DIR).parent / "chroma_data").resolve()
+
+
+def _collection_name(agent_id: str) -> str:
+    normalized = re.sub(r"[^a-z0-9-]+", "-", agent_id.lower())
+    normalized = normalized.strip("-") or "unknown-agent"
+    return f"agent-{normalized}"
+
+
+class ChromaVectorStore(VectorStore):
+    """Persist embeddings in local ChromaDB collections isolated per agent."""
+
+    def __init__(self, base_path: Path | None = None, client: object | None = None) -> None:
+        self.base_path = base_path or _default_chroma_path()
+        self.base_path.mkdir(parents=True, exist_ok=True)
+        self._client = client
+
+    def upsert_embeddings(self, agent_id: str, records: list[ChunkEmbeddingRecord]) -> dict[str, object]:
+        if not records:
+            return {
+                "index_type": "chromadb",
+                "persist_path": str(self.base_path),
+                "collection_name": _collection_name(agent_id),
+                "record_count": 0,
+                "agent_id": agent_id,
+                "metric": "cosine",
+            }
+
+        collection = self._get_client().get_or_create_collection(
+            name=_collection_name(agent_id),
+            metadata={
+                "hnsw:space": "cosine",
+                "agent_id": agent_id,
+            },
+        )
+        collection.upsert(
+            ids=[f"{record.document_id}:chunk:{record.chunk_index}" for record in records],
+            embeddings=[record.embedding for record in records],
+            documents=[record.chunk_text for record in records],
+            metadatas=[
+                {
+                    "agent_id": record.agent_id,
+                    "document_id": record.document_id,
+                    "chunk_index": record.chunk_index,
+                    "chunk_text": record.chunk_text,
+                    "token_count": record.token_count,
+                    "overlap_tokens": record.overlap_tokens,
+                    "source_unit_start": record.source_unit_start,
+                    "source_unit_end": record.source_unit_end,
+                    "model_name": record.model_name,
+                    "embedding_dimension": record.embedding_dimension,
+                }
+                for record in records
+            ],
+        )
+
+        return {
+            "index_type": "chromadb",
+            "persist_path": str(self.base_path),
+            "collection_name": _collection_name(agent_id),
+            "record_count": len(records),
+            "agent_id": agent_id,
+            "metric": "cosine",
+        }
+
+    def _get_client(self):
+        if self._client is not None:
+            return self._client
+
+        try:
+            import chromadb
+        except Exception as exc:  # pragma: no cover - environment dependent
+            raise ValidationError(
+                "chromadb is required for vector persistence. Install chromadb in the control-plane environment."
+            ) from exc
+
+        self._client = chromadb.PersistentClient(path=str(self.base_path))
+        return self._client
 
 
 class LocalFileVectorStore(VectorStore):

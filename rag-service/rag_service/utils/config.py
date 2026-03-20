@@ -10,7 +10,7 @@ class Settings:
     environment: str = os.getenv("RAG_ENV", "development")
     control_plane_validate_url: str = os.getenv(
         "CONTROL_PLANE_VALIDATE_URL",
-        "http://127.0.0.1:8001/api/agents/validate-api-key/",
+        "http://127.0.0.1:8000/api/agents/validate-api-key/",
     )
     api_key_header: str = os.getenv("AGENT_API_KEY_HEADER", "X-Agent-Key")
 

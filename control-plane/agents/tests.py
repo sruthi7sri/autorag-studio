@@ -10,7 +10,7 @@ from rest_framework.test import APITestCase
 from .models import Agent, Document
 from .services.chunking import DocumentChunker
 from .services.embeddings import EmbeddingRecord, EmbeddingService
-from .services.vector_store import ChunkEmbeddingRecord, LocalFileVectorStore
+from .services.vector_store import ChromaVectorStore, ChunkEmbeddingRecord, LocalFileVectorStore
 
 
 class AuthAndOwnershipTests(APITestCase):
@@ -121,10 +121,12 @@ class DocumentIngestionTests(APITestCase):
         self.assertEqual(document.file.name, "docs-bucket/agent-123/documents/test.txt")
 
     @patch("agents.services.document_processing.EmbeddingService.embed_chunks")
+    @patch("agents.services.document_processing.ChromaVectorStore.upsert_embeddings")
     @patch("agents.services.document_processing.download_document_from_s3")
     def test_processing_endpoint_extracts_and_normalizes_text(
         self,
         download_document_from_s3,
+        upsert_embeddings,
         embed_chunks,
     ):
         download_document_from_s3.return_value = (
@@ -132,6 +134,14 @@ class DocumentIngestionTests(APITestCase):
             "docs-bucket",
             "agent-123/documents/test.txt",
         )
+        upsert_embeddings.return_value = {
+            "index_type": "chromadb",
+            "collection_name": f"agent-{str(self.agent.id)}",
+            "persist_path": "C:/tmp/chroma",
+            "record_count": 1,
+            "agent_id": str(self.agent.id),
+            "metric": "cosine",
+        }
         embed_chunks.side_effect = lambda chunks: [
             EmbeddingRecord(
                 chunk_index=chunk.index,
@@ -178,6 +188,8 @@ class DocumentIngestionTests(APITestCase):
         self.assertEqual(response.data["embedding_dimension"], 3)
         self.assertTrue(response.data["embedded"])
         self.assertFalse(response.data["ready_for_embedding"])
+        self.assertEqual(response.data["vector_store"]["index_type"], "chromadb")
+        self.assertEqual(response.data["vector_store"]["metric"], "cosine")
 
     def test_processing_endpoint_preserves_owner_isolation(self):
         self._login(username="intruder")
@@ -295,3 +307,50 @@ class VectorStoreInterfaceTests(APITestCase):
             self.assertIn('"document_id": "doc-2"', line_b)
             self.assertIn('"chunk_text": "beta chunk"', line_b)
             self.assertIn('"chunk_index": 3', line_b)
+
+    def test_chroma_vector_store_uses_agent_collection_and_metadata(self):
+        class FakeCollection:
+            def __init__(self):
+                self.upsert_payload = None
+
+            def upsert(self, **kwargs):
+                self.upsert_payload = kwargs
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+                self.collection = FakeCollection()
+
+            def get_or_create_collection(self, name, metadata):
+                self.calls.append({"name": name, "metadata": metadata})
+                return self.collection
+
+        fake_client = FakeClient()
+        store = ChromaVectorStore(base_path=Path("."), client=fake_client)
+        record = ChunkEmbeddingRecord(
+            agent_id="agent-a",
+            document_id="doc-1",
+            chunk_index=2,
+            chunk_text="alpha chunk",
+            embedding=[0.1, 0.2],
+            token_count=42,
+            overlap_tokens=10,
+            source_unit_start=0,
+            source_unit_end=1,
+            model_name="local-model",
+            embedding_dimension=2,
+        )
+
+        result = store.upsert_embeddings("agent-a", [record])
+
+        self.assertEqual(result["index_type"], "chromadb")
+        self.assertEqual(result["collection_name"], "agent-agent-a")
+        self.assertEqual(result["metric"], "cosine")
+        self.assertEqual(fake_client.calls[0]["name"], "agent-agent-a")
+        self.assertEqual(fake_client.calls[0]["metadata"]["hnsw:space"], "cosine")
+        self.assertEqual(fake_client.collection.upsert_payload["documents"], ["alpha chunk"])
+        self.assertEqual(fake_client.collection.upsert_payload["ids"], ["doc-1:chunk:2"])
+        self.assertEqual(
+            fake_client.collection.upsert_payload["metadatas"][0]["document_id"],
+            "doc-1",
+        )

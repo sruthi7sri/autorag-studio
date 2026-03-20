@@ -7,7 +7,9 @@ FastAPI execution service for AutoRAG workloads.
 - Health endpoint: `GET /api/v1/health`
 - Query endpoint: `POST /api/v1/query` (API-key protected)
 - Folder structure for `routes`, `services`, `utils`
-- Placeholder service layer only (no AI/RAG logic yet)
+- Semantic retrieval pipeline using local embeddings + ChromaDB
+- Query embedding generation with `sentence-transformers/all-MiniLM-L6-v2`
+- Cosine similarity search over per-agent ChromaDB collections
 - OpenAPI + Swagger UI enabled
 - API-key middleware that validates agent keys against Django control-plane
 
@@ -16,17 +18,33 @@ FastAPI execution service for AutoRAG workloads.
    ```bash
    pip install -r requirements.txt
    ```
-2. Start the server:
+   If your environment already has newer Hugging Face packages, force the compatible range:
+   ```bash
+   pip install --upgrade --force-reinstall "huggingface-hub>=0.34,<1.0"
+   ```
+2. Make sure control-plane ingestion and rag-service retrieval share the same Chroma path:
+   ```bash
+   export AUTORAG_CHROMA_PATH=../chroma_data
+   ```
+   On Windows PowerShell:
+   ```powershell
+   $env:AUTORAG_CHROMA_PATH = "..\\chroma_data"
+   ```
+3. Ensure the embedding model is available locally, or temporarily allow a first download:
+   ```bash
+   export DOCUMENT_EMBEDDING_LOCAL_ONLY=false
+   ```
+4. Start the server:
    ```bash
    uvicorn rag_service.main:app --reload --host 0.0.0.0 --port 8001
    ```
-3. Open:
+5. Open:
    - Swagger UI: `http://localhost:8001/docs`
    - OpenAPI JSON: `http://localhost:8001/openapi.json`
    - Health: `http://localhost:8001/api/v1/health`
 
 ## API-Key Middleware Configuration
-- `CONTROL_PLANE_VALIDATE_URL` (default: `http://127.0.0.1:8001/api/agents/validate-api-key/`)
+- `CONTROL_PLANE_VALIDATE_URL` (default: `http://127.0.0.1:8000/api/agents/validate-api-key/`)
 - `AGENT_API_KEY_HEADER` (default: `X-Agent-Key`)
 
 ## Query Auth Test
@@ -36,9 +54,23 @@ FastAPI execution service for AutoRAG workloads.
    curl -X POST http://127.0.0.1:8001/api/v1/query \
      -H "Content-Type: application/json" \
      -H "X-Agent-Key: <agent_api_key>" \
-     -d '{"query":"hello"}'
+     -d '{"query":"hello", "top_k": 3}'
    ```
 3. Invalid/missing key returns `401`.
+
+## Why vector databases are required for semantic search
+- Semantic retrieval compares dense vectors, not exact keywords, so a database optimized for nearest-neighbor search is required.
+- ChromaDB stores embeddings efficiently and avoids scanning every chunk in Python for each query.
+- Per-agent collections keep retrieval isolated and make reindexing or cleanup operationally simple.
+
+## Why cosine similarity works for embedding search
+- Sentence-transformer embeddings encode meaning as vector direction, so angle matters more than raw magnitude.
+- Cosine similarity measures directional alignment, which makes it a strong default for semantic matching.
+- ChromaDB can index with cosine distance directly, giving consistent ranking behavior between stored chunks and query vectors.
+
+## Common local setup failures
+- If query embedding fails with a Hugging Face import error, reinstall dependencies in the rag-service venv and pin `huggingface-hub` below `1.0`.
+- If retrieval fails with a Chroma collection/configuration error, remove the local `chroma_data` folder and re-process documents with both services on the same Chroma version.
 
 ## Why FastAPI Over Django For RAG Workloads
 - RAG execution is I/O heavy and async by nature (LLM calls, vector DB calls, retrieval fan-out). FastAPI's async-first model fits this directly.
