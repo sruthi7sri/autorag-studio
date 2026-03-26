@@ -36,3 +36,21 @@ class VectorStoreError(RagServiceError):
             status_code=503,
             code="vector_store_error",
         )
+
+
+class LocalLLMConnectionError(RagServiceError):
+    def __init__(self, message: str) -> None:
+        super().__init__(
+            message,
+            status_code=503,
+            code="local_llm_connection_error",
+        )
+
+
+class LocalLLMResponseError(RagServiceError):
+    def __init__(self, message: str) -> None:
+        super().__init__(
+            message,
+            status_code=502,
+            code="local_llm_response_error",
+        )

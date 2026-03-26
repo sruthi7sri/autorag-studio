@@ -1,6 +1,7 @@
 import logging
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from rag_service.middleware.api_key_auth import AgentAPIKeyMiddleware
@@ -34,6 +35,13 @@ app = FastAPI(
     ],
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(settings.cors_allowed_origins) or ["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 app.add_middleware(AgentAPIKeyMiddleware)
 app.include_router(health_router, prefix=settings.api_prefix)
 app.include_router(query_router, prefix=settings.api_prefix)

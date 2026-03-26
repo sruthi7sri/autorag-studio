@@ -23,6 +23,10 @@ class AgentAPIKeyMiddleware(BaseHTTPMiddleware):
         if not request.url.path.startswith(protected_prefixes):
             return await call_next(request)
 
+        # Let CORS middleware handle browser preflight requests before auth checks.
+        if request.method.upper() == "OPTIONS":
+            return await call_next(request)
+
         raw_key = request.headers.get(self.settings.api_key_header)
         if not raw_key:
             return JSONResponse(
