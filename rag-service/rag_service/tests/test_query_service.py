@@ -124,6 +124,55 @@ class ApiErrorHandlingTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["code"], "embedding_dependency_error")
 
+class RetrievalEndpointTests(unittest.TestCase):
+    def test_retrieve_endpoint_returns_retrieval_only_payload(self):
+        from rag_service.routes import query as query_route_module
 
+        original_service = query_route_module.service
+
+        class FakeService:
+            def execute(self, query, agent_context=None, top_k=5):
+                return {
+                    "query": query,
+                    "top_k": top_k,
+                    "retrieval_count": 1,
+                    "retrieved_chunks": [
+                        {
+                            "document_id": "doc-1",
+                            "chunk_index": 0,
+                            "chunk_text": "alpha chunk",
+                            "score": 0.9,
+                            "distance": 0.1,
+                            "metadata": {
+                                "agent_id": "agent-1",
+                                "document_id": "doc-1",
+                                "chunk_index": 0,
+                            },
+                        }
+                    ],
+                }
+
+        query_route_module.service = FakeService()
+        client = TestClient(app)
+
+        try:
+            with patch(
+                "rag_service.middleware.api_key_auth.AgentAPIKeyMiddleware._validate_with_control_plane",
+                return_value={"status": "ok", "agent_id": "agent-1", "agent_name": "Agent One"},
+            ):
+                response = client.post(
+                    "/api/v1/retrieve",
+                    json={"query": "hello", "top_k": 1},
+                    headers={"X-Agent-Key": "fake-key"},
+                )
+        finally:
+            query_route_module.service = original_service
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["mode"], "retrieval_only")
+        self.assertFalse(payload["llm_called"])
+        self.assertEqual(payload["agent"]["id"], "agent-1")
+        self.assertEqual(payload["result"]["retrieval_count"], 1)
 if __name__ == "__main__":
     unittest.main()

@@ -147,3 +147,9 @@ class LocalFileVectorStore(VectorStore):
             "agent_id": agent_id,
         }
 
+
+def build_default_vector_store() -> VectorStore:
+    backend = os.getenv("VECTOR_STORE_BACKEND", "chromadb").strip().lower()
+    if backend == "local_file":
+        return LocalFileVectorStore()
+    return ChromaVectorStore()

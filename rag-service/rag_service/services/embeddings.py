@@ -52,10 +52,17 @@ class QueryEmbeddingService:
             ) from exc
 
         try:
-            self._model = SentenceTransformer(
-                self.model_name,
-                local_files_only=self.local_files_only,
-            )
+            try:
+                self._model = SentenceTransformer(
+                    self.model_name,
+                    local_files_only=self.local_files_only,
+                )
+            except TypeError as exc:
+                # Compatibility fallback for sentence-transformers versions
+                # where local_files_only is not accepted in __init__.
+                if "local_files_only" not in str(exc):
+                    raise
+                self._model = SentenceTransformer(self.model_name)
         except Exception as exc:  # pragma: no cover - dependency is environment specific
             raise EmbeddingModelError(
                 f"Unable to load embedding model '{self.model_name}': {exc}"

@@ -16,8 +16,11 @@ class AgentAPIKeyMiddleware(BaseHTTPMiddleware):
         self.settings = get_settings()
 
     async def dispatch(self, request, call_next):
-        query_prefix = f"{self.settings.api_prefix}/query"
-        if not request.url.path.startswith(query_prefix):
+        protected_prefixes = (
+            f"{self.settings.api_prefix}/query",
+            f"{self.settings.api_prefix}/retrieve",
+        )
+        if not request.url.path.startswith(protected_prefixes):
             return await call_next(request)
 
         raw_key = request.headers.get(self.settings.api_key_header)
