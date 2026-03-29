@@ -6,7 +6,9 @@ from fastapi.testclient import TestClient
 
 from rag_service.main import app
 from rag_service.services.exceptions import EmbeddingDependencyError
+from rag_service.services.prompt_builder import RagPromptBuilder
 from rag_service.services.query_service import QueryService
+from rag_service.services.rag_pipeline import RAGQueryService
 from rag_service.services.vector_store import ChromaRetrievalStore, RetrievedChunk
 
 
@@ -95,17 +97,91 @@ class QueryServiceTests(unittest.TestCase):
         self.assertEqual(vector_store.top_k, 3)
 
 
+class PromptBuilderTests(unittest.TestCase):
+    def test_builder_creates_grounded_prompt_and_explanation(self):
+        builder = RagPromptBuilder()
+
+        result = builder.build(
+            query="What does the handbook say about retention?",
+            retrieved_chunks=[
+                {
+                    "document_id": "doc-1",
+                    "chunk_index": 2,
+                    "chunk_text": "Retention period is 30 days for drafts.",
+                    "score": 0.91,
+                }
+            ],
+        )
+
+        self.assertIn("Answer only with facts supported by the retrieved context", result.system_instructions)
+        self.assertIn("Retention period is 30 days for drafts.", result.user_message)
+        self.assertIn("factual accuracy", result.explanation)
+        self.assertEqual(result.sources[0].source_label, "S1")
+
+
+class RagQueryServiceTests(unittest.TestCase):
+    def test_execute_combines_retrieval_prompting_and_generation(self):
+        class FakeRetrievalService:
+            def execute(self, query, agent_context=None, top_k=5):
+                return {
+                    "query": query,
+                    "top_k": top_k,
+                    "retrieval_count": 1,
+                    "retrieved_chunks": [
+                        {
+                            "document_id": "doc-1",
+                            "chunk_index": 0,
+                            "chunk_text": "Alpha evidence",
+                            "score": 0.95,
+                            "distance": 0.05,
+                            "metadata": {},
+                        }
+                    ],
+                }
+
+        class FakeLlmService:
+            def generate(self, *, system_prompt, user_prompt, model_name=None):
+                self.system_prompt = system_prompt
+                self.user_prompt = user_prompt
+                self.model_name = model_name
+                return {
+                    "text": "Answer grounded in Alpha evidence [S1].",
+                    "model": model_name or "fake-ollama",
+                    "done": True,
+                }
+
+        llm_service = FakeLlmService()
+        service = RAGQueryService(
+            retrieval_service=FakeRetrievalService(),
+            prompt_builder=RagPromptBuilder(),
+            llm_service=llm_service,
+        )
+
+        result = service.execute(
+            query="What is the answer?",
+            agent_context={"agent_id": "agent-1"},
+            top_k=2,
+            model_name="llama3.2",
+        )
+
+        self.assertEqual(result["answer"], "Answer grounded in Alpha evidence [S1].")
+        self.assertEqual(result["generation"]["model"], "llama3.2")
+        self.assertEqual(result["llm_provider"], "ollama")
+        self.assertIn("Alpha evidence", result["prompt"]["user_message"])
+        self.assertEqual(llm_service.model_name, "llama3.2")
+
+
 class ApiErrorHandlingTests(unittest.TestCase):
     def test_rag_service_error_returns_structured_payload(self):
         from rag_service.routes import query as query_route_module
 
-        original_service = query_route_module.service
+        original_service = query_route_module.rag_query_service
 
         class FailingService:
-            def execute(self, query, agent_context=None, top_k=5):
+            def execute(self, query, agent_context=None, top_k=5, model_name=None):
                 raise EmbeddingDependencyError("Dependencies are missing.")
 
-        query_route_module.service = FailingService()
+        query_route_module.rag_query_service = FailingService()
         client = TestClient(app)
 
         try:
@@ -119,7 +195,7 @@ class ApiErrorHandlingTests(unittest.TestCase):
                     headers={"X-Agent-Key": "fake-key"},
                 )
         finally:
-            query_route_module.service = original_service
+            query_route_module.rag_query_service = original_service
 
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["code"], "embedding_dependency_error")
@@ -129,7 +205,7 @@ class RetrievalEndpointTests(unittest.TestCase):
     def test_retrieve_endpoint_returns_retrieval_only_payload(self):
         from rag_service.routes import query as query_route_module
 
-        original_service = query_route_module.service
+        original_service = query_route_module.retrieval_service
 
         class FakeService:
             def execute(self, query, agent_context=None, top_k=5):
@@ -153,7 +229,7 @@ class RetrievalEndpointTests(unittest.TestCase):
                     ],
                 }
 
-        query_route_module.service = FakeService()
+        query_route_module.retrieval_service = FakeService()
         client = TestClient(app)
 
         try:
@@ -167,7 +243,7 @@ class RetrievalEndpointTests(unittest.TestCase):
                     headers={"X-Agent-Key": "fake-key"},
                 )
         finally:
-            query_route_module.service = original_service
+            query_route_module.retrieval_service = original_service
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -175,6 +251,55 @@ class RetrievalEndpointTests(unittest.TestCase):
         self.assertFalse(payload["llm_called"])
         self.assertEqual(payload["agent"]["id"], "agent-1")
         self.assertEqual(payload["result"]["retrieval_count"], 1)
+
+
+class QueryEndpointTests(unittest.TestCase):
+    def test_query_endpoint_returns_generated_answer_payload(self):
+        from rag_service.routes import query as query_route_module
+
+        original_service = query_route_module.rag_query_service
+
+        class FakeService:
+            def execute(self, query, agent_context=None, top_k=5, model_name=None):
+                return {
+                    "query": query,
+                    "top_k": top_k,
+                    "answer": "Grounded answer [S1].",
+                    "llm_provider": "ollama",
+                    "generation": {"model": model_name or "llama3.2"},
+                    "prompt": {
+                        "system_instructions": "sys",
+                        "user_message": "user",
+                        "full_prompt": "full",
+                        "explanation": "Prompt structure affects factual accuracy.",
+                        "sources": [],
+                    },
+                    "retrieval_count": 1,
+                    "retrieved_chunks": [],
+                }
+
+        query_route_module.rag_query_service = FakeService()
+        client = TestClient(app)
+
+        try:
+            with patch(
+                "rag_service.middleware.api_key_auth.AgentAPIKeyMiddleware._validate_with_control_plane",
+                return_value={"status": "ok", "agent_id": "agent-1", "agent_name": "Agent One"},
+            ):
+                response = client.post(
+                    "/api/v1/query",
+                    json={"query": "hello", "top_k": 1, "model": "llama3.2"},
+                    headers={"X-Agent-Key": "fake-key"},
+                )
+        finally:
+            query_route_module.rag_query_service = original_service
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["mode"], "rag_generation")
+        self.assertTrue(payload["llm_called"])
+        self.assertEqual(payload["result"]["answer"], "Grounded answer [S1].")
+        self.assertEqual(payload["result"]["generation"]["model"], "llama3.2")
 
 
 if __name__ == "__main__":

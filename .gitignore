@@ -42,3 +42,6 @@ control-plane/db.sqlite3
 #Local development data
 localstack-data/
 n8n-data/
+# Vector/RAG runtime artifacts
+chroma_data/
+control-plane/vector_indexes/
