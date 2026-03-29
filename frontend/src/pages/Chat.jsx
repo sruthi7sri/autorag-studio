@@ -102,6 +102,8 @@ function Chat() {
   const runtimeAgent = activeRun?.response?.agent
   const prompt = result?.prompt
   const generation = result?.generation
+  const retrievalDebug = result?.retrieval_debug
+  const latency = result?.latency
   const hasMismatch =
     Boolean(runtimeAgent?.id) && Boolean(form.agentId) && runtimeAgent.id !== form.agentId
 
@@ -281,7 +283,7 @@ function Chat() {
                   <p className="mt-3 whitespace-pre-wrap text-sm leading-7 text-slate-100">{result.answer}</p>
                 </div>
 
-                <div className="mt-4 grid gap-4 md:grid-cols-3">
+                <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                   <div className="rounded-2xl border border-slate-800/70 bg-slate-900/40 p-4">
                     <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Retrieved chunks</p>
                     <p className="mt-2 text-2xl font-semibold text-white">{result.retrieval_count}</p>
@@ -291,14 +293,43 @@ function Chat() {
                     <p className="mt-2 text-2xl font-semibold text-white">{result.llm_provider}</p>
                   </div>
                   <div className="rounded-2xl border border-slate-800/70 bg-slate-900/40 p-4">
-                    <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Prompt tokens</p>
+                    <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Retrieval ms</p>
                     <p className="mt-2 text-2xl font-semibold text-white">
-                      {generation?.prompt_eval_count ?? 'n/a'}
+                      {latency?.retrieval_ms ?? result?.retrieval_latency_ms ?? 'n/a'}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-slate-800/70 bg-slate-900/40 p-4">
+                    <p className="text-xs uppercase tracking-[0.2em] text-slate-500">LLM gen ms</p>
+                    <p className="mt-2 text-2xl font-semibold text-white">
+                      {latency?.llm_generation_ms ?? 'n/a'}
                     </p>
                   </div>
                 </div>
+
+                <div className="mt-4 rounded-2xl border border-slate-800/70 bg-slate-900/40 p-4">
+                  <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Total latency</p>
+                  <p className="mt-2 text-2xl font-semibold text-white">{latency?.total_ms ?? 'n/a'}</p>
+                </div>
               </>
             )}
+          </div>
+
+          <div className="grid gap-6 xl:grid-cols-2">
+            <div className="rounded-3xl border border-slate-800/70 bg-slate-950/50 p-6">
+              <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Why retrieval transparency matters</p>
+              <p className="mt-3 text-sm leading-7 text-slate-300">
+                {retrievalDebug?.explanation ||
+                  'Retrieval debug logs will appear here after the first run so you can inspect which chunks grounded the answer and distinguish retrieval issues from generation issues.'}
+              </p>
+            </div>
+
+            <div className="rounded-3xl border border-slate-800/70 bg-slate-950/50 p-6">
+              <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Why latency matters</p>
+              <p className="mt-3 text-sm leading-7 text-slate-300">
+                {latency?.explanation ||
+                  'Latency details will appear here after the first run, showing how retrieval and generation time each affect responsiveness and perceived quality.'}
+              </p>
+            </div>
           </div>
 
           <div className="rounded-3xl border border-slate-800/70 bg-slate-950/50 p-6">
@@ -330,19 +361,19 @@ function Chat() {
 
             <div className="rounded-3xl border border-slate-800/70 bg-slate-950/50 p-6">
               <div className="flex items-center justify-between">
-                <h3 className="font-display text-xl text-white">Retrieved evidence</h3>
+                <h3 className="font-display text-xl text-white">Retrieval debug log</h3>
                 <span className="text-xs uppercase tracking-[0.2em] text-slate-500">
-                  {result?.retrieval_count || 0} chunks
+                  {retrievalDebug?.retrieval_count || result?.retrieval_count || 0} chunks
                 </span>
               </div>
 
               <div className="mt-4 space-y-4">
-                {!result?.retrieved_chunks?.length ? (
+                {!retrievalDebug?.chunks?.length && !result?.retrieved_chunks?.length ? (
                   <div className="rounded-2xl border border-slate-800/70 bg-slate-900/40 p-4 text-sm text-slate-300">
-                    Retrieved chunks will appear here after a query.
+                    Retrieved chunk logs will appear here after a query.
                   </div>
                 ) : (
-                  result.retrieved_chunks.map((chunk, index) => (
+                  (retrievalDebug?.chunks || result?.retrieved_chunks || []).map((chunk, index) => (
                     <div
                       key={`${chunk.document_id}-${chunk.chunk_index}-${index}`}
                       className="rounded-2xl border border-slate-800/70 bg-slate-900/45 p-4"
@@ -359,7 +390,7 @@ function Chat() {
                         chunk_index {chunk.chunk_index}
                       </p>
                       <p className="mt-3 whitespace-pre-wrap text-sm leading-7 text-slate-300">
-                        {chunk.chunk_text}
+                        {chunk.preview || chunk.chunk_text}
                       </p>
                     </div>
                   ))

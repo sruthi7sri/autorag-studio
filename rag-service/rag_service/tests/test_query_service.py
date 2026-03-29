@@ -91,6 +91,9 @@ class QueryServiceTests(unittest.TestCase):
         self.assertEqual(result["retrieval_count"], 1)
         self.assertEqual(result["embedding_model"], "local-test-model")
         self.assertEqual(result["similarity_metric"], "cosine")
+        self.assertGreaterEqual(result["retrieval_latency_ms"], 0)
+        self.assertEqual(result["retrieval_debug"]["retrieval_count"], 1)
+        self.assertIn("debugging RAG systems", result["retrieval_debug"]["explanation"])
         self.assertEqual(result["retrieved_chunks"][0]["document_id"], "doc-1")
         self.assertEqual(vector_store.agent_id, "agent-xyz")
         self.assertEqual(vector_store.query_embedding, [0.1, 0.2])
@@ -126,6 +129,14 @@ class RagQueryServiceTests(unittest.TestCase):
                 return {
                     "query": query,
                     "top_k": top_k,
+                    "retrieval_latency_ms": 12,
+                    "retrieval_debug": {
+                        "query": query,
+                        "top_k": top_k,
+                        "retrieval_count": 1,
+                        "chunks": [],
+                        "explanation": "debug info",
+                    },
                     "retrieval_count": 1,
                     "retrieved_chunks": [
                         {
@@ -167,6 +178,8 @@ class RagQueryServiceTests(unittest.TestCase):
         self.assertEqual(result["answer"], "Answer grounded in Alpha evidence [S1].")
         self.assertEqual(result["generation"]["model"], "llama3.2")
         self.assertEqual(result["llm_provider"], "ollama")
+        self.assertEqual(result["latency"]["retrieval_ms"], 12)
+        self.assertIn("user experience", result["latency"]["explanation"])
         self.assertIn("Alpha evidence", result["prompt"]["user_message"])
         self.assertEqual(llm_service.model_name, "llama3.2")
 
@@ -212,6 +225,14 @@ class RetrievalEndpointTests(unittest.TestCase):
                 return {
                     "query": query,
                     "top_k": top_k,
+                    "retrieval_latency_ms": 7,
+                    "retrieval_debug": {
+                        "query": query,
+                        "top_k": top_k,
+                        "retrieval_count": 1,
+                        "chunks": [],
+                        "explanation": "Retrieval transparency is critical.",
+                    },
                     "retrieval_count": 1,
                     "retrieved_chunks": [
                         {
@@ -251,6 +272,8 @@ class RetrievalEndpointTests(unittest.TestCase):
         self.assertFalse(payload["llm_called"])
         self.assertEqual(payload["agent"]["id"], "agent-1")
         self.assertEqual(payload["result"]["retrieval_count"], 1)
+        self.assertEqual(payload["result"]["retrieval_latency_ms"], 7)
+        self.assertEqual(payload["result"]["retrieval_debug"]["retrieval_count"], 1)
 
 
 class QueryEndpointTests(unittest.TestCase):
@@ -267,12 +290,26 @@ class QueryEndpointTests(unittest.TestCase):
                     "answer": "Grounded answer [S1].",
                     "llm_provider": "ollama",
                     "generation": {"model": model_name or "llama3.2"},
+                    "retrieval_latency_ms": 9,
+                    "retrieval_debug": {
+                        "query": query,
+                        "top_k": top_k,
+                        "retrieval_count": 1,
+                        "chunks": [],
+                        "explanation": "Retrieval transparency is critical for debugging.",
+                    },
                     "prompt": {
                         "system_instructions": "sys",
                         "user_message": "user",
                         "full_prompt": "full",
                         "explanation": "Prompt structure affects factual accuracy.",
                         "sources": [],
+                    },
+                    "latency": {
+                        "retrieval_ms": 9,
+                        "llm_generation_ms": 21,
+                        "total_ms": 35,
+                        "explanation": "Latency impacts user experience.",
                     },
                     "retrieval_count": 1,
                     "retrieved_chunks": [],
@@ -300,6 +337,8 @@ class QueryEndpointTests(unittest.TestCase):
         self.assertTrue(payload["llm_called"])
         self.assertEqual(payload["result"]["answer"], "Grounded answer [S1].")
         self.assertEqual(payload["result"]["generation"]["model"], "llama3.2")
+        self.assertEqual(payload["result"]["latency"]["llm_generation_ms"], 21)
+        self.assertEqual(payload["result"]["retrieval_debug"]["retrieval_count"], 1)
 
 
 if __name__ == "__main__":

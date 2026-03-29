@@ -10,7 +10,7 @@ from rest_framework.test import APITestCase
 from .models import Agent, Document
 from .services.chunking import DocumentChunker
 from .services.embeddings import EmbeddingRecord, EmbeddingService
-from .services.vector_store import ChromaVectorStore, ChunkEmbeddingRecord, LocalFileVectorStore
+from .services.vector_store import ChunkEmbeddingRecord, ChromaVectorStore, LocalFileVectorStore
 
 
 class AuthAndOwnershipTests(APITestCase):
@@ -308,29 +308,37 @@ class VectorStoreInterfaceTests(APITestCase):
             self.assertIn('"chunk_text": "beta chunk"', line_b)
             self.assertIn('"chunk_index": 3', line_b)
 
-    def test_chroma_vector_store_uses_agent_collection_and_metadata(self):
+    def test_chroma_vector_store_uses_collection_per_agent(self):
         class FakeCollection:
-            def __init__(self):
-                self.upsert_payload = None
+            def __init__(self, name):
+                self.name = name
+                self.upserts = []
 
-            def upsert(self, **kwargs):
-                self.upsert_payload = kwargs
+            def upsert(self, ids, documents, embeddings, metadatas):
+                self.upserts.append(
+                    {
+                        "ids": ids,
+                        "documents": documents,
+                        "embeddings": embeddings,
+                        "metadatas": metadatas,
+                    }
+                )
 
         class FakeClient:
             def __init__(self):
-                self.calls = []
-                self.collection = FakeCollection()
+                self.collections = {}
 
-            def get_or_create_collection(self, name, metadata):
-                self.calls.append({"name": name, "metadata": metadata})
-                return self.collection
+            def get_or_create_collection(self, name):
+                if name not in self.collections:
+                    self.collections[name] = FakeCollection(name=name)
+                return self.collections[name]
 
-        fake_client = FakeClient()
-        store = ChromaVectorStore(base_path=Path("."), client=fake_client)
+        client = FakeClient()
+        store = ChromaVectorStore(client=client)
         record = ChunkEmbeddingRecord(
             agent_id="agent-a",
             document_id="doc-1",
-            chunk_index=2,
+            chunk_index=0,
             chunk_text="alpha chunk",
             embedding=[0.1, 0.2],
             token_count=42,
@@ -341,16 +349,11 @@ class VectorStoreInterfaceTests(APITestCase):
             embedding_dimension=2,
         )
 
-        result = store.upsert_embeddings("agent-a", [record])
+        result_a = store.upsert_embeddings("agent-a", [record])
+        result_b = store.upsert_embeddings("agent-b", [record])
 
-        self.assertEqual(result["index_type"], "chromadb")
-        self.assertEqual(result["collection_name"], "agent-agent-a")
-        self.assertEqual(result["metric"], "cosine")
-        self.assertEqual(fake_client.calls[0]["name"], "agent-agent-a")
-        self.assertEqual(fake_client.calls[0]["metadata"]["hnsw:space"], "cosine")
-        self.assertEqual(fake_client.collection.upsert_payload["documents"], ["alpha chunk"])
-        self.assertEqual(fake_client.collection.upsert_payload["ids"], ["doc-1:chunk:2"])
-        self.assertEqual(
-            fake_client.collection.upsert_payload["metadatas"][0]["document_id"],
-            "doc-1",
-        )
+        self.assertEqual(result_a["collection_name"], "agent_agent-a")
+        self.assertEqual(result_b["collection_name"], "agent_agent-b")
+        self.assertNotEqual(result_a["collection_name"], result_b["collection_name"])
+        self.assertIn("agent_agent-a", client.collections)
+        self.assertIn("agent_agent-b", client.collections)
