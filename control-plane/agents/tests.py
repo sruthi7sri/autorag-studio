@@ -1,5 +1,7 @@
-from unittest.mock import patch
 from pathlib import Path
+import shutil
+from unittest.mock import patch
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -7,7 +9,7 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import Agent, Document
+from .models import Agent, Document, EmbeddingRebuildAuditLog
 from .services.chunking import DocumentChunker
 from .services.embeddings import EmbeddingRecord, EmbeddingService
 from .services.vector_store import ChunkEmbeddingRecord, ChromaVectorStore, LocalFileVectorStore
@@ -208,6 +210,147 @@ class DocumentIngestionTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    @patch("agents.services.embedding_rebuild.DocumentProcessor.prepare_embeddings")
+    @patch("agents.services.vector_store.ChromaVectorStore.replace_embeddings")
+    def test_rebuild_embeddings_endpoint_reindexes_agent_documents_and_writes_audit_log(
+        self,
+        replace_embeddings,
+        prepare_embeddings,
+    ):
+        from agents.services.document_processing import PreparedDocumentEmbeddings
+
+        self._login()
+        documents = [
+            Document.objects.create(
+                owner=self.user,
+                agent=self.agent,
+                title=f"notes-{index}.txt",
+                content_hash=f"hash-{index}",
+                mime_type="text/plain",
+                size_bytes=42,
+                status=Document.Status.UPLOADED,
+                file=f"docs-bucket/agent-123/documents/{index}.txt",
+            )
+            for index in range(2)
+        ]
+
+        def make_prepared(document, chunk_index):
+            embedding = EmbeddingRecord(
+                chunk_index=chunk_index,
+                text=f"chunk for {document.title}",
+                token_count=12,
+                overlap_tokens=2,
+                source_unit_start=0,
+                source_unit_end=1,
+                embedding=[0.1, 0.2, 0.3],
+                model_name="sentence-transformers/test-local-model",
+                dimension=3,
+            )
+            return PreparedDocumentEmbeddings(
+                bucket="docs-bucket",
+                key=f"agent-123/documents/{document.id}.txt",
+                normalized_text=f"Normalized text for {document.title}",
+                chunks=[],
+                embeddings=[embedding],
+                records=[
+                    ChunkEmbeddingRecord(
+                        agent_id=str(document.agent_id),
+                        document_id=str(document.id),
+                        chunk_index=chunk_index,
+                        chunk_text=embedding.text,
+                        embedding=embedding.embedding,
+                        token_count=embedding.token_count,
+                        overlap_tokens=embedding.overlap_tokens,
+                        source_unit_start=embedding.source_unit_start,
+                        source_unit_end=embedding.source_unit_end,
+                        model_name=embedding.model_name,
+                        embedding_dimension=embedding.dimension,
+                    )
+                ],
+            )
+
+        prepare_embeddings.side_effect = [
+            make_prepared(documents[0], 0),
+            make_prepared(documents[1], 1),
+        ]
+        replace_embeddings.return_value = {
+            "index_type": "chromadb",
+            "collection_name": f"agent-{self.agent.id}",
+            "persist_path": "C:/tmp/chroma",
+            "record_count": 2,
+            "agent_id": str(self.agent.id),
+            "metric": "cosine",
+            "operation": "replace",
+        }
+
+        response = self.client.post(
+            f"/api/agents/{self.agent.id}/rebuild-embeddings/",
+            {"trigger_source": "manual"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["status"], "ok")
+        self.assertEqual(response.data["documents_processed"], 2)
+        self.assertEqual(response.data["embedding_count"], 2)
+        self.assertEqual(response.data["trigger_source"], "manual")
+        self.assertEqual(response.data["vector_store"]["operation"], "replace")
+        replace_embeddings.assert_called_once()
+        args, kwargs = replace_embeddings.call_args
+        self.assertEqual(args[0], str(self.agent.id))
+        self.assertEqual(len(args[1]), 2)
+
+        for document in documents:
+            document.refresh_from_db()
+            self.assertEqual(document.status, Document.Status.EMBEDDED)
+            self.assertEqual(document.embedding_dimension, 3)
+            self.assertEqual(
+                document.embedding_model,
+                "sentence-transformers/all-MiniLM-L6-v2",
+            )
+            self.assertIsNotNone(document.embeddings_generated_at)
+            self.assertIsNone(document.processing_error)
+
+        audit_log = EmbeddingRebuildAuditLog.objects.get(agent=self.agent)
+        self.assertEqual(audit_log.owner, self.user)
+        self.assertEqual(audit_log.trigger_source, EmbeddingRebuildAuditLog.TriggerSource.MANUAL)
+        self.assertEqual(audit_log.status, EmbeddingRebuildAuditLog.Status.SUCCEEDED)
+        self.assertEqual(audit_log.document_count, 2)
+        self.assertEqual(audit_log.embedding_count, 2)
+        self.assertIsNotNone(audit_log.completed_at)
+
+    @patch("agents.services.embedding_rebuild.DocumentProcessor.prepare_embeddings")
+    def test_rebuild_embeddings_endpoint_records_failures_in_audit_log(self, prepare_embeddings):
+        self._login()
+        document = Document.objects.create(
+            owner=self.user,
+            agent=self.agent,
+            title="broken.txt",
+            content_hash="broken-hash",
+            mime_type="text/plain",
+            size_bytes=42,
+            status=Document.Status.UPLOADED,
+            file="docs-bucket/agent-123/documents/broken.txt",
+        )
+        prepare_embeddings.side_effect = Exception("embedding backend unavailable")
+
+        response = self.client.post(
+            f"/api/agents/{self.agent.id}/rebuild-embeddings/",
+            {"trigger_source": "automation"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        document.refresh_from_db()
+        self.assertEqual(document.status, Document.Status.FAILED)
+        self.assertEqual(document.processing_error, "embedding backend unavailable")
+
+        audit_log = EmbeddingRebuildAuditLog.objects.get(agent=self.agent)
+        self.assertEqual(audit_log.trigger_source, EmbeddingRebuildAuditLog.TriggerSource.AUTOMATION)
+        self.assertEqual(audit_log.status, EmbeddingRebuildAuditLog.Status.FAILED)
+        self.assertEqual(audit_log.error_message, "embedding backend unavailable")
+        self.assertIsNotNone(audit_log.completed_at)
+
 
 class ChunkingUtilityTests(APITestCase):
     def test_chunker_builds_overlapping_semantic_chunks(self):
@@ -255,58 +398,105 @@ class EmbeddingUtilityTests(APITestCase):
 
 
 class VectorStoreInterfaceTests(APITestCase):
+    def _workspace_temp_dir(self, prefix: str) -> Path:
+        path = Path.cwd() / f"{prefix}-{uuid4().hex}"
+        path.mkdir(parents=True, exist_ok=False)
+        self.addCleanup(shutil.rmtree, path, ignore_errors=True)
+        return path
+
     def test_local_vector_store_keeps_agent_isolation_and_metadata(self):
-        from tempfile import TemporaryDirectory
+        tmp_dir = self._workspace_temp_dir("vector-store-keep")
+        store = LocalFileVectorStore(base_path=tmp_dir)
+        record_a = ChunkEmbeddingRecord(
+            agent_id="agent-a",
+            document_id="doc-1",
+            chunk_index=0,
+            chunk_text="alpha chunk",
+            embedding=[0.1, 0.2],
+            token_count=42,
+            overlap_tokens=10,
+            source_unit_start=0,
+            source_unit_end=1,
+            model_name="local-model",
+            embedding_dimension=2,
+        )
+        record_b = ChunkEmbeddingRecord(
+            agent_id="agent-b",
+            document_id="doc-2",
+            chunk_index=3,
+            chunk_text="beta chunk",
+            embedding=[0.9, 0.8],
+            token_count=39,
+            overlap_tokens=10,
+            source_unit_start=2,
+            source_unit_end=4,
+            model_name="local-model",
+            embedding_dimension=2,
+        )
 
-        with TemporaryDirectory() as tmp_dir:
-            store = LocalFileVectorStore(base_path=Path(tmp_dir))
-            record_a = ChunkEmbeddingRecord(
-                agent_id="agent-a",
-                document_id="doc-1",
-                chunk_index=0,
-                chunk_text="alpha chunk",
-                embedding=[0.1, 0.2],
-                token_count=42,
-                overlap_tokens=10,
-                source_unit_start=0,
-                source_unit_end=1,
-                model_name="local-model",
-                embedding_dimension=2,
-            )
-            record_b = ChunkEmbeddingRecord(
-                agent_id="agent-b",
-                document_id="doc-2",
-                chunk_index=3,
-                chunk_text="beta chunk",
-                embedding=[0.9, 0.8],
-                token_count=39,
-                overlap_tokens=10,
-                source_unit_start=2,
-                source_unit_end=4,
-                model_name="local-model",
-                embedding_dimension=2,
-            )
+        result_a = store.upsert_embeddings("agent-a", [record_a])
+        result_b = store.upsert_embeddings("agent-b", [record_b])
 
-            result_a = store.upsert_embeddings("agent-a", [record_a])
-            result_b = store.upsert_embeddings("agent-b", [record_b])
+        self.assertEqual(Path(result_a["index_path"]).parent.name, "agent-agent-a")
+        self.assertEqual(Path(result_a["index_path"]).name, "embeddings.jsonl")
+        self.assertEqual(Path(result_b["index_path"]).parent.name, "agent-agent-b")
+        self.assertEqual(Path(result_b["index_path"]).name, "embeddings.jsonl")
 
-            self.assertIn("agent-agent-a/embeddings.jsonl", result_a["index_path"])
-            self.assertIn("agent-agent-b/embeddings.jsonl", result_b["index_path"])
+        with open(result_a["index_path"], encoding="utf-8") as f_a:
+            line_a = f_a.readline()
+        with open(result_b["index_path"], encoding="utf-8") as f_b:
+            line_b = f_b.readline()
 
-            with open(result_a["index_path"], encoding="utf-8") as f_a:
-                line_a = f_a.readline()
-            with open(result_b["index_path"], encoding="utf-8") as f_b:
-                line_b = f_b.readline()
+        self.assertIn('"agent_id": "agent-a"', line_a)
+        self.assertIn('"document_id": "doc-1"', line_a)
+        self.assertIn('"chunk_text": "alpha chunk"', line_a)
+        self.assertIn('"chunk_index": 0', line_a)
 
-            self.assertIn('"agent_id": "agent-a"', line_a)
-            self.assertIn('"document_id": "doc-1"', line_a)
-            self.assertIn('"chunk_text": "alpha chunk"', line_a)
-            self.assertIn('"chunk_index": 0', line_a)
+        self.assertIn('"agent_id": "agent-b"', line_b)
+        self.assertIn('"document_id": "doc-2"', line_b)
+        self.assertIn('"chunk_text": "beta chunk"', line_b)
+        self.assertIn('"chunk_index": 3', line_b)
 
-            self.assertIn('"agent_id": "agent-b"', line_b)
-            self.assertIn('"document_id": "doc-2"', line_b)
-            self.assertIn('"chunk_text": "beta chunk"', line_b)
-            self.assertIn('"chunk_index": 3', line_b)
+    def test_local_vector_store_replace_embeddings_overwrites_previous_index(self):
+        tmp_dir = self._workspace_temp_dir("vector-store-replace")
+        store = LocalFileVectorStore(base_path=tmp_dir)
+        original = ChunkEmbeddingRecord(
+            agent_id="agent-a",
+            document_id="doc-1",
+            chunk_index=0,
+            chunk_text="stale chunk",
+            embedding=[0.1, 0.2],
+            token_count=42,
+            overlap_tokens=10,
+            source_unit_start=0,
+            source_unit_end=1,
+            model_name="local-model",
+            embedding_dimension=2,
+        )
+        refreshed = ChunkEmbeddingRecord(
+            agent_id="agent-a",
+            document_id="doc-2",
+            chunk_index=1,
+            chunk_text="fresh chunk",
+            embedding=[0.3, 0.4],
+            token_count=43,
+            overlap_tokens=8,
+            source_unit_start=1,
+            source_unit_end=2,
+            model_name="local-model",
+            embedding_dimension=2,
+        )
+
+        store.upsert_embeddings("agent-a", [original])
+        result = store.replace_embeddings("agent-a", [refreshed])
+
+        self.assertEqual(result["operation"], "replace")
+        with open(result["index_path"], encoding="utf-8") as handle:
+            lines = handle.readlines()
+
+        self.assertEqual(len(lines), 1)
+        self.assertIn('"document_id": "doc-2"', lines[0])
+        self.assertNotIn("doc-1", lines[0])
 
     def test_chroma_vector_store_uses_collection_per_agent(self):
         class FakeCollection:
@@ -327,11 +517,16 @@ class VectorStoreInterfaceTests(APITestCase):
         class FakeClient:
             def __init__(self):
                 self.collections = {}
+                self.deleted = []
 
-            def get_or_create_collection(self, name):
+            def get_or_create_collection(self, name, metadata=None):
                 if name not in self.collections:
                     self.collections[name] = FakeCollection(name=name)
                 return self.collections[name]
+
+            def delete_collection(self, name):
+                self.deleted.append(name)
+                self.collections.pop(name, None)
 
         client = FakeClient()
         store = ChromaVectorStore(client=client)
@@ -352,8 +547,60 @@ class VectorStoreInterfaceTests(APITestCase):
         result_a = store.upsert_embeddings("agent-a", [record])
         result_b = store.upsert_embeddings("agent-b", [record])
 
-        self.assertEqual(result_a["collection_name"], "agent_agent-a")
-        self.assertEqual(result_b["collection_name"], "agent_agent-b")
+        self.assertEqual(result_a["collection_name"], "agent-agent-a")
+        self.assertEqual(result_b["collection_name"], "agent-agent-b")
         self.assertNotEqual(result_a["collection_name"], result_b["collection_name"])
-        self.assertIn("agent_agent-a", client.collections)
-        self.assertIn("agent_agent-b", client.collections)
+        self.assertIn("agent-agent-a", client.collections)
+        self.assertIn("agent-agent-b", client.collections)
+
+    def test_chroma_vector_store_replace_embeddings_recreates_collection(self):
+        class FakeCollection:
+            def __init__(self, name):
+                self.name = name
+                self.upserts = []
+
+            def upsert(self, ids, documents, embeddings, metadatas):
+                self.upserts.append(
+                    {
+                        "ids": ids,
+                        "documents": documents,
+                        "embeddings": embeddings,
+                        "metadatas": metadatas,
+                    }
+                )
+
+        class FakeClient:
+            def __init__(self):
+                self.collections = {}
+                self.deleted = []
+
+            def get_or_create_collection(self, name, metadata=None):
+                if name not in self.collections:
+                    self.collections[name] = FakeCollection(name=name)
+                return self.collections[name]
+
+            def delete_collection(self, name):
+                self.deleted.append(name)
+                self.collections.pop(name, None)
+
+        client = FakeClient()
+        store = ChromaVectorStore(client=client)
+        record = ChunkEmbeddingRecord(
+            agent_id="agent-a",
+            document_id="doc-2",
+            chunk_index=1,
+            chunk_text="fresh chunk",
+            embedding=[0.3, 0.4],
+            token_count=43,
+            overlap_tokens=8,
+            source_unit_start=1,
+            source_unit_end=2,
+            model_name="local-model",
+            embedding_dimension=2,
+        )
+
+        result = store.replace_embeddings("agent-a", [record])
+
+        self.assertEqual(result["operation"], "replace")
+        self.assertIn("agent-agent-a", client.deleted)
+        self.assertIn("agent-agent-a", client.collections)

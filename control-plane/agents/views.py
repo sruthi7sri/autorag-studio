@@ -6,7 +6,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework import viewsets, status
 
 from .models import Agent
-from .serializers import AgentSerializer
+from .serializers import AgentSerializer, EmbeddingRebuildRequestSerializer
+from .services.embedding_rebuild import EmbeddingRebuildService
 
 
 # -----------------------------
@@ -62,6 +63,7 @@ def validate_agent_api_key(request):
 class AgentViewSet(viewsets.ModelViewSet):
     serializer_class = AgentSerializer
     permission_classes = [IsAuthenticated]
+    rebuild_service = EmbeddingRebuildService()
 
     def get_queryset(self):
         # Multi-tenant isolation
@@ -96,3 +98,16 @@ class AgentViewSet(viewsets.ModelViewSet):
             {"api_key": raw_key},
             status=status.HTTP_200_OK
         )
+
+    @action(detail=True, methods=["post"], url_path="rebuild-embeddings")
+    def rebuild_embeddings(self, request, pk=None):
+        agent = self.get_object()
+        serializer = EmbeddingRebuildRequestSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+
+        result = self.rebuild_service.rebuild_agent_embeddings(
+            agent=agent,
+            owner=request.user,
+            trigger_source=serializer.validated_data["trigger_source"],
+        )
+        return Response(result, status=status.HTTP_200_OK)

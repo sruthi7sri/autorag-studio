@@ -33,6 +33,9 @@ class VectorStore(ABC):
     def upsert_embeddings(self, agent_id: str, records: list[ChunkEmbeddingRecord]) -> dict[str, object]:
         raise NotImplementedError
 
+    def replace_embeddings(self, agent_id: str, records: list[ChunkEmbeddingRecord]) -> dict[str, object]:
+        return self.upsert_embeddings(agent_id, records)
+
 
 def _default_chroma_path() -> Path:
     configured = os.getenv("AUTORAG_CHROMA_PATH")
@@ -104,6 +107,38 @@ class ChromaVectorStore(VectorStore):
             "metric": "cosine",
         }
 
+    def replace_embeddings(self, agent_id: str, records: list[ChunkEmbeddingRecord]) -> dict[str, object]:
+        client = self._get_client()
+        collection_name = _collection_name(agent_id)
+        delete_collection = getattr(client, "delete_collection", None)
+        if delete_collection is not None:
+            try:
+                delete_collection(name=collection_name)
+            except Exception:
+                pass
+
+        if not records:
+            client.get_or_create_collection(
+                name=collection_name,
+                metadata={
+                    "hnsw:space": "cosine",
+                    "agent_id": agent_id,
+                },
+            )
+            return {
+                "index_type": "chromadb",
+                "persist_path": str(self.base_path),
+                "collection_name": collection_name,
+                "record_count": 0,
+                "agent_id": agent_id,
+                "metric": "cosine",
+                "operation": "replace",
+            }
+
+        result = self.upsert_embeddings(agent_id, records)
+        result["operation"] = "replace"
+        return result
+
     def _get_client(self):
         if self._client is not None:
             return self._client
@@ -145,6 +180,24 @@ class LocalFileVectorStore(VectorStore):
             "index_path": str(index_file),
             "record_count": len(records),
             "agent_id": agent_id,
+        }
+
+    def replace_embeddings(self, agent_id: str, records: list[ChunkEmbeddingRecord]) -> dict[str, object]:
+        agent_dir = self.base_path / f"agent-{agent_id}"
+        agent_dir.mkdir(parents=True, exist_ok=True)
+
+        index_file = agent_dir / "embeddings.jsonl"
+        with index_file.open("w", encoding="utf-8") as handle:
+            for record in records:
+                handle.write(json.dumps(asdict(record), ensure_ascii=True))
+                handle.write("\n")
+
+        return {
+            "index_type": "local_file_jsonl",
+            "index_path": str(index_file),
+            "record_count": len(records),
+            "agent_id": agent_id,
+            "operation": "replace",
         }
 
 

@@ -2,6 +2,7 @@ import io
 import logging
 import re
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 from django.utils import timezone
@@ -18,6 +19,16 @@ except Exception:  # pragma: no cover - explicit runtime check below
     PdfReader = None
 
 
+@dataclass(frozen=True)
+class PreparedDocumentEmbeddings:
+    bucket: str
+    key: str
+    normalized_text: str
+    chunks: list[object]
+    embeddings: list[object]
+    records: list[ChunkEmbeddingRecord]
+
+
 class DocumentProcessor:
     """Download, extract, chunk, and embed documents for retrieval."""
 
@@ -32,6 +43,28 @@ class DocumentProcessor:
         self.vector_store = vector_store or ChromaVectorStore()
 
     def process(self, document) -> dict[str, object]:
+        self.mark_processing(document)
+
+        try:
+            prepared = self.prepare_embeddings(document)
+            store_result = self.vector_store.upsert_embeddings(
+                agent_id=str(document.agent_id),
+                records=prepared.records,
+            )
+        except ValidationError as exc:
+            self.mark_failed(document, exc)
+            raise
+
+        processed_at = timezone.now()
+        self.mark_embedded(document, prepared, processed_at=processed_at)
+
+        return self.build_result_payload(
+            document=document,
+            prepared=prepared,
+            store_result=store_result,
+        )
+
+    def mark_processing(self, document) -> None:
         document.status = document.Status.PROCESSING
         document.processing_error = None
         document.chunk_count = 0
@@ -50,61 +83,60 @@ class DocumentProcessor:
             ]
         )
 
-        try:
-            payload, bucket, key = download_document_from_s3(file_reference=document.file.name)
-            extracted_text = self._extract_text(document, payload)
-            normalized_text = self._normalize_text(extracted_text)
-            if not normalized_text:
-                raise ValidationError("No extractable text found in the document.")
-            chunks = self.chunker.chunk_text(normalized_text)
-            if not chunks:
-                raise ValidationError("Chunking produced no retrievable text windows.")
-            embeddings = self.embedding_service.embed_chunks(chunks)
-            if len(embeddings) != len(chunks):
-                raise ValidationError("Embedding generation returned an unexpected chunk count.")
+    def prepare_embeddings(self, document) -> PreparedDocumentEmbeddings:
+        payload, bucket, key = download_document_from_s3(file_reference=document.file.name)
+        extracted_text = self._extract_text(document, payload)
+        normalized_text = self._normalize_text(extracted_text)
+        if not normalized_text:
+            raise ValidationError("No extractable text found in the document.")
 
-            records = [
-                ChunkEmbeddingRecord(
-                    agent_id=str(document.agent_id),
-                    document_id=str(document.id),
-                    chunk_index=embedding.chunk_index,
-                    chunk_text=embedding.text,
-                    embedding=embedding.embedding,
-                    token_count=embedding.token_count,
-                    overlap_tokens=embedding.overlap_tokens,
-                    source_unit_start=embedding.source_unit_start,
-                    source_unit_end=embedding.source_unit_end,
-                    model_name=embedding.model_name,
-                    embedding_dimension=embedding.dimension,
-                )
-                for embedding in embeddings
-            ]
-            store_result = self.vector_store.upsert_embeddings(
+        chunks = self.chunker.chunk_text(normalized_text)
+        if not chunks:
+            raise ValidationError("Chunking produced no retrievable text windows.")
+
+        embeddings = self.embedding_service.embed_chunks(chunks)
+        if len(embeddings) != len(chunks):
+            raise ValidationError("Embedding generation returned an unexpected chunk count.")
+
+        records = [
+            ChunkEmbeddingRecord(
                 agent_id=str(document.agent_id),
-                records=records,
+                document_id=str(document.id),
+                chunk_index=embedding.chunk_index,
+                chunk_text=embedding.text,
+                embedding=embedding.embedding,
+                token_count=embedding.token_count,
+                overlap_tokens=embedding.overlap_tokens,
+                source_unit_start=embedding.source_unit_start,
+                source_unit_end=embedding.source_unit_end,
+                model_name=embedding.model_name,
+                embedding_dimension=embedding.dimension,
             )
-        except ValidationError as exc:
-            document.status = document.Status.FAILED
-            document.processing_error = self._format_error(exc)
-            document.save(
-                update_fields=[
-                    "status",
-                    "processing_error",
-                    "chunk_count",
-                    "embedding_model",
-                    "embedding_dimension",
-                    "embeddings_generated_at",
-                    "updated_at",
-                ]
-            )
-            raise
+            for embedding in embeddings
+        ]
 
-        processed_at = timezone.now()
-        embedding_dimension = embeddings[0].dimension if embeddings else 0
+        return PreparedDocumentEmbeddings(
+            bucket=bucket,
+            key=key,
+            normalized_text=normalized_text,
+            chunks=chunks,
+            embeddings=embeddings,
+            records=records,
+        )
+
+    def mark_embedded(
+        self,
+        document,
+        prepared: PreparedDocumentEmbeddings,
+        *,
+        processed_at=None,
+    ) -> None:
+        processed_at = processed_at or timezone.now()
+        embedding_dimension = prepared.embeddings[0].dimension if prepared.embeddings else 0
         document.status = document.Status.EMBEDDED
-        document.extracted_text = normalized_text
+        document.extracted_text = prepared.normalized_text
         document.text_extracted_at = processed_at
-        document.chunk_count = len(chunks)
+        document.chunk_count = len(prepared.chunks)
         document.embedding_model = self.embedding_service.model_name
         document.embedding_dimension = embedding_dimension
         document.embeddings_generated_at = processed_at
@@ -123,22 +155,45 @@ class DocumentProcessor:
             ]
         )
 
+    def mark_failed(self, document, exc: ValidationError | Exception) -> None:
+        document.status = document.Status.FAILED
+        document.processing_error = self._format_error(exc)
+        document.save(
+            update_fields=[
+                "status",
+                "processing_error",
+                "chunk_count",
+                "embedding_model",
+                "embedding_dimension",
+                "embeddings_generated_at",
+                "updated_at",
+            ]
+        )
+
+    def build_result_payload(
+        self,
+        *,
+        document,
+        prepared: PreparedDocumentEmbeddings,
+        store_result: dict[str, object],
+    ) -> dict[str, object]:
+        embedding_dimension = prepared.embeddings[0].dimension if prepared.embeddings else 0
         return {
             "document_id": str(document.id),
             "status": document.status,
-            "storage_bucket": bucket,
-            "storage_key": key,
-            "characters_extracted": len(normalized_text),
-            "chunk_count": len(chunks),
+            "storage_bucket": prepared.bucket,
+            "storage_key": prepared.key,
+            "characters_extracted": len(prepared.normalized_text),
+            "chunk_count": len(prepared.chunks),
             "chunking": {
                 "target_tokens": self.chunker.config.target_tokens,
                 "overlap_tokens": self.chunker.config.overlap_tokens,
             },
-            "chunks": [chunk.to_dict() for chunk in chunks],
-            "embedding_count": len(embeddings),
+            "chunks": [chunk.to_dict() for chunk in prepared.chunks],
+            "embedding_count": len(prepared.embeddings),
             "embedding_model": self.embedding_service.model_name,
             "embedding_dimension": embedding_dimension,
-            "embeddings": [embedding.to_dict() for embedding in embeddings],
+            "embeddings": [embedding.to_dict() for embedding in prepared.embeddings],
             "ready_for_embedding": False,
             "embedded": True,
             "vector_store": store_result,

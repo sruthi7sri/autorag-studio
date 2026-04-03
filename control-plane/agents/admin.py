@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import UserProfile, Agent, Document, QueryLog
+from .models import Agent, Document, EmbeddingRebuildAuditLog, QueryLog, UserProfile
 
 
 # -----------------------------
@@ -64,3 +64,21 @@ class QueryLogAdmin(admin.ModelAdmin):
     list_display = ("id", "agent", "owner", "latency_ms", "success", "created_at")
     list_filter = ("success", "agent")
     search_fields = ("agent__name", "owner__username", "query_text", "trace_id")
+
+
+@admin.register(EmbeddingRebuildAuditLog)
+class EmbeddingRebuildAuditLogAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "agent",
+        "owner",
+        "trigger_source",
+        "status",
+        "document_count",
+        "embedding_count",
+        "started_at",
+        "completed_at",
+    )
+    list_filter = ("status", "trigger_source", "agent")
+    search_fields = ("agent__name", "owner__username", "error_message")
+    readonly_fields = ("started_at", "completed_at", "created_at")

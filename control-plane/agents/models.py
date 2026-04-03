@@ -245,3 +245,57 @@ class QueryLog(models.Model):
 
     def __str__(self):
         return f"QueryLog({self.agent.name}, {self.created_at})"
+
+
+class EmbeddingRebuildAuditLog(models.Model):
+
+    class TriggerSource(models.TextChoices):
+        MANUAL = "manual", "Manual"
+        AUTOMATION = "automation", "Automation"
+
+    class Status(models.TextChoices):
+        RUNNING = "running", "Running"
+        SUCCEEDED = "succeeded", "Succeeded"
+        FAILED = "failed", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="embedding_rebuild_logs",
+    )
+
+    agent = models.ForeignKey(
+        Agent,
+        on_delete=models.CASCADE,
+        related_name="embedding_rebuild_logs",
+    )
+
+    trigger_source = models.CharField(
+        max_length=16,
+        choices=TriggerSource.choices,
+        default=TriggerSource.MANUAL,
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.RUNNING,
+    )
+    started_at = models.DateTimeField()
+    completed_at = models.DateTimeField(blank=True, null=True)
+    document_count = models.IntegerField(default=0)
+    embedding_count = models.IntegerField(default=0)
+    error_message = models.TextField(blank=True, null=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["agent", "created_at"]),
+            models.Index(fields=["owner", "created_at"]),
+            models.Index(fields=["status", "created_at"]),
+        ]
+
+    def __str__(self):
+        return f"EmbeddingRebuildAuditLog({self.agent.name}, {self.status})"

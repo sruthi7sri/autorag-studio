@@ -172,6 +172,14 @@ class AgentAPIKeySerializer(serializers.Serializer):
     api_key = serializers.CharField(read_only=True)
 
 
+class EmbeddingRebuildRequestSerializer(serializers.Serializer):
+    trigger_source = serializers.ChoiceField(
+        choices=("manual", "automation"),
+        default="manual",
+        required=False,
+    )
+
+
 class QueryHistorySerializer(serializers.ModelSerializer):
     agent_name = serializers.CharField(source="agent.name", read_only=True)
 
