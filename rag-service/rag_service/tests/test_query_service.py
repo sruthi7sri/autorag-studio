@@ -91,10 +91,77 @@ class QueryServiceTests(unittest.TestCase):
         self.assertEqual(result["retrieval_count"], 1)
         self.assertEqual(result["embedding_model"], "local-test-model")
         self.assertEqual(result["similarity_metric"], "cosine")
+        self.assertGreaterEqual(result["retrieval_latency_ms"], 0)
+        self.assertEqual(result["retrieval_debug"]["retrieval_count"], 1)
+        self.assertIn("debugging RAG systems", result["retrieval_debug"]["explanation"])
         self.assertEqual(result["retrieved_chunks"][0]["document_id"], "doc-1")
         self.assertEqual(vector_store.agent_id, "agent-xyz")
         self.assertEqual(vector_store.query_embedding, [0.1, 0.2])
         self.assertEqual(vector_store.top_k, 3)
+
+
+class MultiAgentIsolationTests(unittest.TestCase):
+    def test_query_service_does_not_leak_chunks_across_agents(self):
+        class FakeEmbeddingService:
+            model_name = "local-test-model"
+
+            def embed_query(self, text):
+                return [0.1, 0.2]
+
+        class FakeVectorStore:
+            def __init__(self):
+                self.agent_chunks = {
+                    "agent-a": [
+                        RetrievedChunk(
+                            document_id="doc-agent-a-1",
+                            chunk_index=0,
+                            chunk_text="Alpha agent private chunk",
+                            score=0.9,
+                            distance=0.1,
+                            metadata={"agent_id": "agent-a", "document_id": "doc-agent-a-1", "chunk_index": 0},
+                        )
+                    ],
+                    "agent-b": [
+                        RetrievedChunk(
+                            document_id="doc-agent-b-1",
+                            chunk_index=0,
+                            chunk_text="Bravo agent private chunk",
+                            score=0.9,
+                            distance=0.1,
+                            metadata={"agent_id": "agent-b", "document_id": "doc-agent-b-1", "chunk_index": 0},
+                        )
+                    ],
+                }
+
+            def similarity_search(self, agent_id, query_embedding, top_k):
+                return self.agent_chunks.get(agent_id, [])
+
+        service = QueryService(
+            embedding_service=FakeEmbeddingService(),
+            vector_store=FakeVectorStore(),
+        )
+
+        result_a = service.execute(
+            "agent a query",
+            agent_context={"agent_id": "agent-a", "visibility": "private", "safety_level": "med"},
+            top_k=3,
+        )
+        result_b = service.execute(
+            "agent b query",
+            agent_context={"agent_id": "agent-b", "visibility": "private", "safety_level": "med"},
+            top_k=3,
+        )
+
+        self.assertEqual(result_a["retrieval_count"], 1)
+        self.assertEqual(result_b["retrieval_count"], 1)
+        self.assertEqual(result_a["retrieved_chunks"][0]["metadata"]["agent_id"], "agent-a")
+        self.assertEqual(result_b["retrieved_chunks"][0]["metadata"]["agent_id"], "agent-b")
+        self.assertNotEqual(
+            result_a["retrieved_chunks"][0]["document_id"],
+            result_b["retrieved_chunks"][0]["document_id"],
+        )
+        self.assertNotIn("doc-agent-b-1", [chunk["document_id"] for chunk in result_a["retrieved_chunks"]])
+        self.assertNotIn("doc-agent-a-1", [chunk["document_id"] for chunk in result_b["retrieved_chunks"]])
 
 
 class PromptBuilderTests(unittest.TestCase):
@@ -126,6 +193,14 @@ class RagQueryServiceTests(unittest.TestCase):
                 return {
                     "query": query,
                     "top_k": top_k,
+                    "retrieval_latency_ms": 12,
+                    "retrieval_debug": {
+                        "query": query,
+                        "top_k": top_k,
+                        "retrieval_count": 1,
+                        "chunks": [],
+                        "explanation": "debug info",
+                    },
                     "retrieval_count": 1,
                     "retrieved_chunks": [
                         {
@@ -167,6 +242,8 @@ class RagQueryServiceTests(unittest.TestCase):
         self.assertEqual(result["answer"], "Answer grounded in Alpha evidence [S1].")
         self.assertEqual(result["generation"]["model"], "llama3.2")
         self.assertEqual(result["llm_provider"], "ollama")
+        self.assertEqual(result["latency"]["retrieval_ms"], 12)
+        self.assertIn("user experience", result["latency"]["explanation"])
         self.assertIn("Alpha evidence", result["prompt"]["user_message"])
         self.assertEqual(llm_service.model_name, "llama3.2")
 
@@ -212,6 +289,14 @@ class RetrievalEndpointTests(unittest.TestCase):
                 return {
                     "query": query,
                     "top_k": top_k,
+                    "retrieval_latency_ms": 7,
+                    "retrieval_debug": {
+                        "query": query,
+                        "top_k": top_k,
+                        "retrieval_count": 1,
+                        "chunks": [],
+                        "explanation": "Retrieval transparency is critical.",
+                    },
                     "retrieval_count": 1,
                     "retrieved_chunks": [
                         {
@@ -251,6 +336,8 @@ class RetrievalEndpointTests(unittest.TestCase):
         self.assertFalse(payload["llm_called"])
         self.assertEqual(payload["agent"]["id"], "agent-1")
         self.assertEqual(payload["result"]["retrieval_count"], 1)
+        self.assertEqual(payload["result"]["retrieval_latency_ms"], 7)
+        self.assertEqual(payload["result"]["retrieval_debug"]["retrieval_count"], 1)
 
 
 class QueryEndpointTests(unittest.TestCase):
@@ -267,12 +354,26 @@ class QueryEndpointTests(unittest.TestCase):
                     "answer": "Grounded answer [S1].",
                     "llm_provider": "ollama",
                     "generation": {"model": model_name or "llama3.2"},
+                    "retrieval_latency_ms": 9,
+                    "retrieval_debug": {
+                        "query": query,
+                        "top_k": top_k,
+                        "retrieval_count": 1,
+                        "chunks": [],
+                        "explanation": "Retrieval transparency is critical for debugging.",
+                    },
                     "prompt": {
                         "system_instructions": "sys",
                         "user_message": "user",
                         "full_prompt": "full",
                         "explanation": "Prompt structure affects factual accuracy.",
                         "sources": [],
+                    },
+                    "latency": {
+                        "retrieval_ms": 9,
+                        "llm_generation_ms": 21,
+                        "total_ms": 35,
+                        "explanation": "Latency impacts user experience.",
                     },
                     "retrieval_count": 1,
                     "retrieved_chunks": [],
@@ -300,6 +401,8 @@ class QueryEndpointTests(unittest.TestCase):
         self.assertTrue(payload["llm_called"])
         self.assertEqual(payload["result"]["answer"], "Grounded answer [S1].")
         self.assertEqual(payload["result"]["generation"]["model"], "llama3.2")
+        self.assertEqual(payload["result"]["latency"]["llm_generation_ms"], 21)
+        self.assertEqual(payload["result"]["retrieval_debug"]["retrieval_count"], 1)
 
 
 if __name__ == "__main__":
