@@ -100,6 +100,70 @@ class QueryServiceTests(unittest.TestCase):
         self.assertEqual(vector_store.top_k, 3)
 
 
+class MultiAgentIsolationTests(unittest.TestCase):
+    def test_query_service_does_not_leak_chunks_across_agents(self):
+        class FakeEmbeddingService:
+            model_name = "local-test-model"
+
+            def embed_query(self, text):
+                return [0.1, 0.2]
+
+        class FakeVectorStore:
+            def __init__(self):
+                self.agent_chunks = {
+                    "agent-a": [
+                        RetrievedChunk(
+                            document_id="doc-agent-a-1",
+                            chunk_index=0,
+                            chunk_text="Alpha agent private chunk",
+                            score=0.9,
+                            distance=0.1,
+                            metadata={"agent_id": "agent-a", "document_id": "doc-agent-a-1", "chunk_index": 0},
+                        )
+                    ],
+                    "agent-b": [
+                        RetrievedChunk(
+                            document_id="doc-agent-b-1",
+                            chunk_index=0,
+                            chunk_text="Bravo agent private chunk",
+                            score=0.9,
+                            distance=0.1,
+                            metadata={"agent_id": "agent-b", "document_id": "doc-agent-b-1", "chunk_index": 0},
+                        )
+                    ],
+                }
+
+            def similarity_search(self, agent_id, query_embedding, top_k):
+                return self.agent_chunks.get(agent_id, [])
+
+        service = QueryService(
+            embedding_service=FakeEmbeddingService(),
+            vector_store=FakeVectorStore(),
+        )
+
+        result_a = service.execute(
+            "agent a query",
+            agent_context={"agent_id": "agent-a", "visibility": "private", "safety_level": "med"},
+            top_k=3,
+        )
+        result_b = service.execute(
+            "agent b query",
+            agent_context={"agent_id": "agent-b", "visibility": "private", "safety_level": "med"},
+            top_k=3,
+        )
+
+        self.assertEqual(result_a["retrieval_count"], 1)
+        self.assertEqual(result_b["retrieval_count"], 1)
+        self.assertEqual(result_a["retrieved_chunks"][0]["metadata"]["agent_id"], "agent-a")
+        self.assertEqual(result_b["retrieved_chunks"][0]["metadata"]["agent_id"], "agent-b")
+        self.assertNotEqual(
+            result_a["retrieved_chunks"][0]["document_id"],
+            result_b["retrieved_chunks"][0]["document_id"],
+        )
+        self.assertNotIn("doc-agent-b-1", [chunk["document_id"] for chunk in result_a["retrieved_chunks"]])
+        self.assertNotIn("doc-agent-a-1", [chunk["document_id"] for chunk in result_b["retrieved_chunks"]])
+
+
 class PromptBuilderTests(unittest.TestCase):
     def test_builder_creates_grounded_prompt_and_explanation(self):
         builder = RagPromptBuilder()
