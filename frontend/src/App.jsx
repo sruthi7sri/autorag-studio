@@ -4,6 +4,7 @@ import Uploads from './pages/Uploads'
 import Chat from './pages/Chat'
 import QueryHistory from './pages/QueryHistory'
 import Login from './pages/Login'
+import Signup from './pages/Signup'
 import { clearAccessToken, isAuthenticated } from './lib/auth'
 
 const navItems = [
@@ -89,6 +90,7 @@ function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<Login />} />
+        <Route path="/signup" element={<Signup />} />
         <Route
           path="/*"
           element={
@@ -111,4 +113,3 @@ function App() {
 }
 
 export default App
-

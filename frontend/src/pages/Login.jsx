@@ -1,10 +1,11 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import api from '../lib/api'
 import { setAccessToken } from '../lib/auth'
 
 function Login() {
   const navigate = useNavigate()
+  const location = useLocation()
   const [form, setForm] = useState({ username: '', password: '' })
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -33,7 +34,8 @@ function Login() {
       setAccessToken(token)
       navigate('/agents', { replace: true })
     } catch (err) {
-      setError('Login failed. Check credentials or backend auth endpoint.')
+      const detail = err?.response?.data?.detail
+      setError(detail || 'Login failed. Check credentials or backend auth endpoint.')
       console.error(err)
     } finally {
       setLoading(false)
@@ -52,6 +54,12 @@ function Login() {
         <p className="mt-2 text-sm text-slate-300">
           Use platform credentials to access protected agent operations.
         </p>
+
+        {location.state?.signupSuccess ? (
+          <div className="mt-4 rounded-2xl border border-emerald-400/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-100">
+            Account created for <span className="font-semibold">{location.state?.username}</span>. Sign in below.
+          </div>
+        ) : null}
 
         <form className="mt-6 space-y-4" onSubmit={handleSubmit}>
           <div>
@@ -97,10 +105,21 @@ function Login() {
             {loading ? 'Signing in...' : 'Sign in'}
           </button>
         </form>
+
+        <div className="mt-5 space-y-2 text-sm text-slate-300">
+          <p>
+            Don&apos;t have an account?{' '}
+            <Link to="/signup" className="text-cyan-200 underline underline-offset-4">
+              Create one
+            </Link>
+          </p>
+          <p className="text-xs text-slate-400">
+            Auth API: <span className="font-mono">{import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'}</span>
+          </p>
+        </div>
       </div>
     </div>
   )
 }
 
 export default Login
-

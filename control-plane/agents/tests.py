@@ -70,6 +70,26 @@ class AuthAndOwnershipTests(APITestCase):
         created = Agent.objects.get(id=response.data["id"])
         self.assertEqual(created.owner, self.user_a)
 
+    def test_signup_endpoint_creates_user(self):
+        response = self.client.post(
+            "/api/auth/signup/",
+            {
+                "username": "newuser",
+                "password": "newpassword123",
+                "email": "newuser@example.com",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["username"], "newuser")
+
+        login_response = self.client.post(
+            reverse("token_obtain_pair"),
+            {"username": "newuser", "password": "newpassword123"},
+            format="json",
+        )
+        self.assertEqual(login_response.status_code, status.HTTP_200_OK)
+
 
 class DocumentIngestionTests(APITestCase):
     def setUp(self):

@@ -12,6 +12,8 @@ function Agents() {
   })
   const [saving, setSaving] = useState(false)
   const [rotatingId, setRotatingId] = useState('')
+  const [rebuildingId, setRebuildingId] = useState('')
+  const [rebuildNotice, setRebuildNotice] = useState(null)
   const [oneTimeKey, setOneTimeKey] = useState(null)
 
   const loadAgents = async () => {
@@ -90,6 +92,31 @@ function Agents() {
     }
   }
 
+  const handleRefreshKnowledge = async (agent) => {
+    setRebuildingId(agent.id)
+    setRebuildNotice(null)
+    setError('')
+    try {
+      const response = await api.post(`/api/agents/${agent.id}/rebuild-embeddings/`, {
+        trigger_source: 'manual',
+      })
+      setRebuildNotice({
+        type: 'success',
+        message: `Knowledge refreshed for ${agent.name}. ${response.data.embedding_count} embeddings rebuilt.`,
+      })
+      await loadAgents()
+    } catch (err) {
+      const detail = err?.response?.data?.detail
+      setRebuildNotice({
+        type: 'error',
+        message: detail || `Failed to refresh knowledge for ${agent.name}.`,
+      })
+      console.error(err)
+    } finally {
+      setRebuildingId('')
+    }
+  }
+
   return (
     <section className="space-y-8">
       <header className="rounded-3xl border border-slate-800/70 bg-slate-950/60 p-6 shadow-[0_25px_80px_-50px_rgba(15,23,42,0.9)]">
@@ -130,6 +157,18 @@ function Agents() {
       {error ? (
         <div className="rounded-2xl border border-rose-400/40 bg-rose-500/10 p-4 text-sm text-rose-100">
           {error}
+        </div>
+      ) : null}
+
+      {rebuildNotice ? (
+        <div
+          className={`rounded-2xl p-4 text-sm ${
+            rebuildNotice.type === 'success'
+              ? 'border border-emerald-400/40 bg-emerald-500/10 text-emerald-100'
+              : 'border border-rose-400/40 bg-rose-500/10 text-rose-100'
+          }`}
+        >
+          {rebuildNotice.message}
         </div>
       ) : null}
 
@@ -230,6 +269,16 @@ function Agents() {
                 {agent.description ? (
                   <p className="mt-2 text-sm text-slate-300">{agent.description}</p>
                 ) : null}
+                <div className="mt-3 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => handleRefreshKnowledge(agent)}
+                    className="rounded-xl border border-amber-400/60 bg-amber-500/10 px-3 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-amber-100"
+                    disabled={rebuildingId === agent.id}
+                  >
+                    {rebuildingId === agent.id ? 'Refreshing...' : 'Refresh Knowledge'}
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -240,4 +289,3 @@ function Agents() {
 }
 
 export default Agents
-

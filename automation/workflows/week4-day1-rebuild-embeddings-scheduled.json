@@ -1,0 +1,193 @@
+{
+  "name": "Week4 Day1 - Scheduled Embedding Rebuild",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 */6 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        260,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONTROL_PLANE_BASE_URL + '/api/auth/login/' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"username\": $env.AUTOMATION_USERNAME, \"password\": $env.AUTOMATION_PASSWORD}",
+        "options": {}
+      },
+      "id": "login",
+      "name": "Login Automation User",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        500,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.CONTROL_PLANE_BASE_URL + '/api/agents/' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$json.access}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "list-agents",
+      "name": "List Agents",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const token = $('Login Automation User').first().json.access;\nconst agents = Array.isArray($json) ? $json : [];\nreturn agents.map((agent) => ({\n  json: {\n    token,\n    agent_id: agent.id,\n    agent_name: agent.name,\n  },\n}));"
+      },
+      "id": "fanout-agent-rebuilds",
+      "name": "Fanout Agent Rebuilds",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONTROL_PLANE_BASE_URL + '/api/agents/' + $json.agent_id + '/rebuild-embeddings/' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$json.token}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"trigger_source\": \"automation\"}",
+        "options": {}
+      },
+      "id": "rebuild-agent-embeddings",
+      "name": "Rebuild Agent Embeddings",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1240,
+        200
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const ok = !$json.error;\nconst body = ok ? $json : $json.error;\nconst status = ok ? 'success' : 'failure';\nconst agentId = $('Fanout Agent Rebuilds').item.json.agent_id;\nconst agentName = $('Fanout Agent Rebuilds').item.json.agent_name;\nconst log = {\n  ts: new Date().toISOString(),\n  status,\n  agent_id: agentId,\n  agent_name: agentName,\n  audit_log_id: body?.audit_log_id || null,\n  embedding_count: body?.embedding_count || 0,\n  error_message: body?.error?.message || body?.detail || null,\n};\nconsole.log(JSON.stringify(log));\nreturn [{ json: log }];"
+      },
+      "id": "log-result",
+      "name": "Log Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Login Automation User",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Login Automation User": {
+      "main": [
+        [
+          {
+            "node": "List Agents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Agents": {
+      "main": [
+        [
+          {
+            "node": "Fanout Agent Rebuilds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fanout Agent Rebuilds": {
+      "main": [
+        [
+          {
+            "node": "Rebuild Agent Embeddings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rebuild Agent Embeddings": {
+      "main": [
+        [
+          {
+            "node": "Log Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "versionId": "be8f6dc6-6f8f-4d57-b7f0-c7c23622fc8c",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "id": "week4-day1-rebuild-embeddings-scheduled",
+  "tags": []
+}

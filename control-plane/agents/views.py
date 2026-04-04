@@ -1,4 +1,5 @@
 import hashlib
+from django.contrib.auth import get_user_model
 
 from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.response import Response
@@ -54,6 +55,59 @@ def validate_agent_api_key(request):
             "status": "ok",
         },
         status=status.HTTP_200_OK,
+    )
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def signup_user(request):
+    username = str(request.data.get("username", "")).strip()
+    password = str(request.data.get("password", ""))
+    email = str(request.data.get("email", "")).strip()
+    first_name = str(request.data.get("first_name", "")).strip()
+    last_name = str(request.data.get("last_name", "")).strip()
+
+    if not username or not password:
+        return Response(
+            {"detail": "username and password are required."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if len(password) < 8:
+        return Response(
+            {"detail": "password must be at least 8 characters."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    user_model = get_user_model()
+    if user_model.objects.filter(username=username).exists():
+        return Response(
+            {"detail": "username already exists."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    if email and user_model.objects.filter(email=email).exists():
+        return Response(
+            {"detail": "email already exists."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    created_user = user_model.objects.create_user(
+        username=username,
+        password=password,
+        email=email,
+        first_name=first_name,
+        last_name=last_name,
+    )
+
+    return Response(
+        {
+            "id": created_user.id,
+            "username": created_user.username,
+            "email": created_user.email,
+            "message": "Account created successfully. You can now sign in.",
+        },
+        status=status.HTTP_201_CREATED,
     )
 
 
