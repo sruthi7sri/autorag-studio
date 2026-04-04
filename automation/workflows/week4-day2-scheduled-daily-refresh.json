@@ -1,0 +1,279 @@
+{
+  "name": "Week4 Day2 - Scheduled Daily Agent Refresh",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 2 * * *"
+            }
+          ]
+        }
+      },
+      "id": "daily-schedule-trigger",
+      "name": "Daily Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONTROL_PLANE_BASE_URL + '/api/auth/login/' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"username\": $env.AUTOMATION_USERNAME, \"password\": $env.AUTOMATION_PASSWORD}",
+        "options": {}
+      },
+      "id": "login-automation-user",
+      "name": "Login Automation User",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        500,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.CONTROL_PLANE_BASE_URL + '/api/agents/' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$json.access}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "list-owned-agents",
+      "name": "List Owned Agents",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const token = $('Login Automation User').first().json.access;\nconst agents = Array.isArray($json) ? $json : [];\nreturn agents.map((agent) => ({\n  json: {\n    token,\n    agent_id: agent.id,\n    agent_name: agent.name,\n    first_attempt_idempotency_key: `daily-${new Date().toISOString().slice(0, 10)}-${agent.id}`,\n    retry_attempt_idempotency_key: `daily-${new Date().toISOString().slice(0, 10)}-${agent.id}-retry-1`,\n  },\n}));"
+      },
+      "id": "fanout-agent-refreshes",
+      "name": "Fanout Agent Refreshes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONTROL_PLANE_BASE_URL + '/api/agents/' + $json.agent_id + '/rebuild-embeddings/' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$json.token}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"trigger_source\":\"automation\",\"idempotency_key\":\"{{$json.first_attempt_idempotency_key}}\"}",
+        "options": {}
+      },
+      "id": "rebuild-attempt-1",
+      "name": "Rebuild Attempt 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1240,
+        240
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Fanout Agent Refreshes').item.json;\nconst ok = !$json.error;\nconst body = ok ? $json : $json.error;\nconst log = {\n  ts: new Date().toISOString(),\n  attempt: 1,\n  status: ok ? 'success' : 'failure',\n  agent_id: ctx.agent_id,\n  agent_name: ctx.agent_name,\n  audit_log_id: body?.audit_log_id || null,\n  embedding_count: body?.embedding_count || 0,\n  error_message: body?.error?.message || body?.detail || null,\n};\nconsole.log(JSON.stringify(log));\nreturn [{ json: log }];"
+      },
+      "id": "log-attempt-1",
+      "name": "Log Attempt 1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "if (!$json.error) {\n  return [];\n}\nconst ctx = $('Fanout Agent Refreshes').item.json;\nreturn [{\n  json: {\n    ...ctx,\n    retry_reason: $json.error?.message || $json.error?.detail || 'Unknown failure in attempt 1',\n  },\n}];"
+      },
+      "id": "collect-failed-for-retry",
+      "name": "Collect Failed For Retry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONTROL_PLANE_BASE_URL + '/api/agents/' + $json.agent_id + '/rebuild-embeddings/' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$json.token}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"trigger_source\":\"automation\",\"idempotency_key\":\"{{$json.retry_attempt_idempotency_key}}\"}",
+        "options": {}
+      },
+      "id": "rebuild-attempt-2-retry",
+      "name": "Rebuild Attempt 2 (Retry)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1700,
+        320
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Collect Failed For Retry').item.json;\nconst ok = !$json.error;\nconst body = ok ? $json : $json.error;\nconst log = {\n  ts: new Date().toISOString(),\n  attempt: 2,\n  status: ok ? 'success' : 'failure',\n  agent_id: ctx.agent_id,\n  agent_name: ctx.agent_name,\n  retry_reason: ctx.retry_reason,\n  audit_log_id: body?.audit_log_id || null,\n  embedding_count: body?.embedding_count || 0,\n  error_message: body?.error?.message || body?.detail || null,\n};\nconsole.log(JSON.stringify(log));\nreturn [{ json: log }];"
+      },
+      "id": "log-attempt-2",
+      "name": "Log Attempt 2",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        320
+      ]
+    }
+  ],
+  "connections": {
+    "Daily Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Login Automation User",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Login Automation User": {
+      "main": [
+        [
+          {
+            "node": "List Owned Agents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Owned Agents": {
+      "main": [
+        [
+          {
+            "node": "Fanout Agent Refreshes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fanout Agent Refreshes": {
+      "main": [
+        [
+          {
+            "node": "Rebuild Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rebuild Attempt 1": {
+      "main": [
+        [
+          {
+            "node": "Log Attempt 1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Collect Failed For Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Failed For Retry": {
+      "main": [
+        [
+          {
+            "node": "Rebuild Attempt 2 (Retry)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rebuild Attempt 2 (Retry)": {
+      "main": [
+        [
+          {
+            "node": "Log Attempt 2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "id": "week4-day2-scheduled-daily-refresh",
+  "tags": []
+}

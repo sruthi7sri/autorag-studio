@@ -1,0 +1,179 @@
+{
+  "name": "Week4 Day2 - Webhook Refresh Prototype",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "document-upload-refresh",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "document-upload-event-webhook",
+      "name": "Document Upload Event Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "webhookId": "week4-day2-document-upload-refresh"
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $json || {};\nconst eventId = payload.event_id || payload.id || `evt-${Date.now()}`;\nconst uploadedAt = payload.uploaded_at || payload.created_at || new Date().toISOString();\nconst agentId = payload.agent_id || payload.agentId || payload.document?.agent_id;\nconst documentId = payload.document_id || payload.documentId || payload.document?.id || 'unknown-doc';\nif (!agentId) {\n  throw new Error('Webhook payload is missing agent_id.');\n}\nreturn [{\n  json: {\n    agent_id: agentId,\n    document_id: documentId,\n    event_id: eventId,\n    uploaded_at: uploadedAt,\n    idempotency_key: `upload-${eventId}-${agentId}`,\n  },\n}];"
+      },
+      "id": "normalize-upload-event",
+      "name": "Normalize Upload Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst payload = {\n  agent_id: $json.agent_id,\n  idempotency_key: $json.idempotency_key,\n};\nconst body = JSON.stringify(payload);\nconst timestamp = Math.floor(Date.now() / 1000).toString();\nconst secret = $env.AUTORAG_WEBHOOK_SECRET || '';\nif (!secret) {\n  throw new Error('AUTORAG_WEBHOOK_SECRET is required for signed webhook calls.');\n}\nconst signature = 'sha256=' + crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');\nreturn [{\n  json: {\n    request_body: payload,\n    request_body_raw: body,\n    webhook_timestamp: timestamp,\n    webhook_signature: signature,\n    agent_id: $json.agent_id,\n    document_id: $json.document_id,\n    event_id: $json.event_id,\n    idempotency_key: $json.idempotency_key,\n  },\n}];"
+      },
+      "id": "sign-webhook-request",
+      "name": "Sign Webhook Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONTROL_PLANE_BASE_URL + '/api/agents/rebuild-webhook/' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Webhook-Timestamp",
+              "value": "={{$json.webhook_timestamp}}"
+            },
+            {
+              "name": "X-Webhook-Signature",
+              "value": "={{$json.webhook_signature}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{$json.request_body}}",
+        "options": {}
+      },
+      "id": "call-rebuild-webhook-endpoint",
+      "name": "Call Rebuild Webhook Endpoint",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1040,
+        220
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Sign Webhook Request').item.json;\nconst ok = !$json.error;\nconst body = ok ? $json : $json.error;\nconst status = ok ? 'success' : 'failure';\nconst response = {\n  status,\n  event_id: ctx.event_id,\n  agent_id: ctx.agent_id,\n  document_id: ctx.document_id,\n  idempotency_key: ctx.idempotency_key,\n  rebuild_in_progress: body?.rebuild_in_progress || false,\n  idempotent_replay: body?.idempotent_replay || false,\n  audit_log_id: body?.audit_log_id || null,\n  error_message: body?.error?.message || body?.detail || null,\n  automation_type_explanation: 'Event-driven automation reacts immediately to document upload signals, while scheduled automation runs at fixed intervals even if no new data arrives.',\n};\nconsole.log(JSON.stringify(response));\nreturn [{ json: response }];"
+      },
+      "id": "build-webhook-response",
+      "name": "Build Webhook Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{$json}}",
+        "options": {}
+      },
+      "id": "respond-to-caller",
+      "name": "Respond To Caller",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        220
+      ]
+    }
+  ],
+  "connections": {
+    "Document Upload Event Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Upload Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Upload Event": {
+      "main": [
+        [
+          {
+            "node": "Sign Webhook Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign Webhook Request": {
+      "main": [
+        [
+          {
+            "node": "Call Rebuild Webhook Endpoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Rebuild Webhook Endpoint": {
+      "main": [
+        [
+          {
+            "node": "Build Webhook Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Webhook Response": {
+      "main": [
+        [
+          {
+            "node": "Respond To Caller",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "id": "week4-day2-webhook-refresh-prototype",
+  "tags": []
+}
