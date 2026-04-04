@@ -1,4 +1,7 @@
 import hashlib
+import hmac
+import os
+import time
 from django.contrib.auth import get_user_model
 
 from rest_framework.decorators import api_view, permission_classes, action
@@ -7,7 +10,11 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework import viewsets, status
 
 from .models import Agent
-from .serializers import AgentSerializer, EmbeddingRebuildRequestSerializer
+from .serializers import (
+    AgentSerializer,
+    EmbeddingRebuildRequestSerializer,
+    WebhookEmbeddingRebuildSerializer,
+)
 from .services.embedding_rebuild import EmbeddingRebuildService
 
 
@@ -55,6 +62,103 @@ def validate_agent_api_key(request):
             "status": "ok",
         },
         status=status.HTTP_200_OK,
+    )
+
+
+def _get_active_agent_by_api_key(raw_key: str):
+    if not raw_key:
+        return None
+
+    hashed = hashlib.sha256(raw_key.encode()).hexdigest()
+    return Agent.objects.filter(api_key_hash=hashed, is_active=True).select_related("owner").first()
+
+
+def _is_valid_webhook_signature(request, raw_body: bytes) -> bool:
+    webhook_secret = os.getenv("AUTORAG_WEBHOOK_SECRET", "").strip()
+    signature = request.headers.get("X-AutoRAG-Signature", "").strip()
+    timestamp = request.headers.get("X-AutoRAG-Timestamp", "").strip()
+    if not webhook_secret or not signature or not timestamp:
+        return False
+
+    try:
+        timestamp_value = int(timestamp)
+    except ValueError:
+        return False
+
+    max_age_seconds = int(os.getenv("AUTORAG_WEBHOOK_MAX_AGE_SECONDS", "300"))
+    if abs(int(time.time()) - timestamp_value) > max_age_seconds:
+        return False
+
+    signed_payload = timestamp.encode("utf-8") + b"." + raw_body
+    expected = "sha256=" + hmac.new(
+        webhook_secret.encode("utf-8"),
+        signed_payload,
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(signature, expected)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def rebuild_embeddings_webhook(request):
+    raw_body = request.body
+    signed_request = _is_valid_webhook_signature(request, raw_body)
+    serializer = WebhookEmbeddingRebuildSerializer(data=request.data or {})
+    serializer.is_valid(raise_exception=True)
+
+    agent_id = serializer.validated_data["agent_id"]
+    idempotency_key = serializer.validated_data["idempotency_key"]
+
+    agent_from_key = _get_active_agent_by_api_key(request.headers.get("X-Agent-Key", ""))
+    if not signed_request and agent_from_key is None:
+        return Response(
+            {
+                "detail": "Webhook requests must include a valid signature or agent API key.",
+                "why_webhook_security": (
+                    "Webhook endpoints must be locked down because an unauthenticated rebuild "
+                    "endpoint could let attackers trigger expensive re-indexing jobs or target "
+                    "the wrong tenant's data."
+                ),
+            },
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    agent = Agent.objects.filter(id=agent_id, is_active=True).select_related("owner").first()
+    if agent is None:
+        return Response({"detail": "Agent not found."}, status=status.HTTP_404_NOT_FOUND)
+
+    if agent_from_key is not None and agent_from_key.id != agent.id:
+        return Response(
+            {
+                "detail": "The provided agent API key is not allowed to trigger rebuilds for the wrong agent.",
+                "why_webhook_security": (
+                    "Webhook endpoints must be locked down because automation credentials should "
+                    "only be able to trigger rebuilds for the intended agent."
+                ),
+            },
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    result = EmbeddingRebuildService().rebuild_agent_embeddings(
+        agent=agent,
+        owner=agent.owner,
+        trigger_source="automation",
+        idempotency_key=idempotency_key,
+    )
+    result["authentication_mode"] = (
+        "signature+agent_key"
+        if signed_request and agent_from_key is not None
+        else "signature"
+        if signed_request
+        else "agent_key"
+    )
+    result["why_webhook_security"] = (
+        "Webhook endpoints must require signatures or scoped credentials so outside systems "
+        "cannot trigger rebuilds for the wrong agent or flood the platform with expensive jobs."
+    )
+    return Response(
+        result,
+        status=status.HTTP_202_ACCEPTED if result.get("rebuild_in_progress") else status.HTTP_200_OK,
     )
 
 
@@ -163,5 +267,6 @@ class AgentViewSet(viewsets.ModelViewSet):
             agent=agent,
             owner=request.user,
             trigger_source=serializer.validated_data["trigger_source"],
+            idempotency_key=serializer.validated_data.get("idempotency_key", ""),
         )
         return Response(result, status=status.HTTP_200_OK)

@@ -5,6 +5,7 @@ import os
 
 from django.conf import settings
 from django.db import models
+from django.db.models import Q
 from django.utils import timezone
 
 
@@ -284,6 +285,7 @@ class EmbeddingRebuildAuditLog(models.Model):
     )
     started_at = models.DateTimeField()
     completed_at = models.DateTimeField(blank=True, null=True)
+    idempotency_key = models.CharField(max_length=255, blank=True, default="")
     document_count = models.IntegerField(default=0)
     embedding_count = models.IntegerField(default=0)
     error_message = models.TextField(blank=True, null=True)
@@ -295,6 +297,13 @@ class EmbeddingRebuildAuditLog(models.Model):
             models.Index(fields=["agent", "created_at"]),
             models.Index(fields=["owner", "created_at"]),
             models.Index(fields=["status", "created_at"]),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["agent", "idempotency_key"],
+                condition=~Q(idempotency_key=""),
+                name="agents_rebuild_unique_agent_idempotency_key",
+            ),
         ]
 
     def __str__(self):

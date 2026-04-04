@@ -73,6 +73,7 @@ class EmbeddingRebuildAuditLogAdmin(admin.ModelAdmin):
         "agent",
         "owner",
         "trigger_source",
+        "idempotency_key",
         "status",
         "document_count",
         "embedding_count",
@@ -80,5 +81,5 @@ class EmbeddingRebuildAuditLogAdmin(admin.ModelAdmin):
         "completed_at",
     )
     list_filter = ("status", "trigger_source", "agent")
-    search_fields = ("agent__name", "owner__username", "error_message")
+    search_fields = ("agent__name", "owner__username", "error_message", "idempotency_key")
     readonly_fields = ("started_at", "completed_at", "created_at")

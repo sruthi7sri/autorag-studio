@@ -178,6 +178,16 @@ class EmbeddingRebuildRequestSerializer(serializers.Serializer):
         default="manual",
         required=False,
     )
+    idempotency_key = serializers.CharField(
+        required=False,
+        allow_blank=False,
+        max_length=255,
+    )
+
+
+class WebhookEmbeddingRebuildSerializer(serializers.Serializer):
+    agent_id = serializers.UUIDField(required=True)
+    idempotency_key = serializers.CharField(required=True, allow_blank=False, max_length=255)
 
 
 class QueryHistorySerializer(serializers.ModelSerializer):

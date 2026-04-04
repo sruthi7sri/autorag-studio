@@ -1,5 +1,9 @@
+import hashlib
+import hmac
+import json
 from pathlib import Path
 import shutil
+import time
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -109,6 +113,55 @@ class DocumentIngestionTests(APITestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access']}")
+
+    def _build_prepared_embeddings(self, document, chunk_index=0):
+        from agents.services.document_processing import PreparedDocumentEmbeddings
+
+        embedding = EmbeddingRecord(
+            chunk_index=chunk_index,
+            text=f"chunk for {document.title}",
+            token_count=12,
+            overlap_tokens=2,
+            source_unit_start=0,
+            source_unit_end=1,
+            embedding=[0.1, 0.2, 0.3],
+            model_name="sentence-transformers/test-local-model",
+            dimension=3,
+        )
+        return PreparedDocumentEmbeddings(
+            bucket="docs-bucket",
+            key=f"agent-123/documents/{document.id}.txt",
+            normalized_text=f"Normalized text for {document.title}",
+            chunks=[],
+            embeddings=[embedding],
+            records=[
+                ChunkEmbeddingRecord(
+                    agent_id=str(document.agent_id),
+                    document_id=str(document.id),
+                    chunk_index=chunk_index,
+                    chunk_text=embedding.text,
+                    embedding=embedding.embedding,
+                    token_count=embedding.token_count,
+                    overlap_tokens=embedding.overlap_tokens,
+                    source_unit_start=embedding.source_unit_start,
+                    source_unit_end=embedding.source_unit_end,
+                    model_name=embedding.model_name,
+                    embedding_dimension=embedding.dimension,
+                )
+            ],
+        )
+
+    def _signed_webhook_headers(self, raw_body: bytes, secret: str):
+        timestamp = str(int(time.time()))
+        signature = "sha256=" + hmac.new(
+            secret.encode("utf-8"),
+            timestamp.encode("utf-8") + b"." + raw_body,
+            hashlib.sha256,
+        ).hexdigest()
+        return {
+            "HTTP_X_AUTORAG_TIMESTAMP": timestamp,
+            "HTTP_X_AUTORAG_SIGNATURE": signature,
+        }
 
     @patch("agents.views_documents.queue_document_processing")
     @patch("agents.serializers.upload_document_to_s3")
@@ -237,8 +290,6 @@ class DocumentIngestionTests(APITestCase):
         replace_embeddings,
         prepare_embeddings,
     ):
-        from agents.services.document_processing import PreparedDocumentEmbeddings
-
         self._login()
         documents = [
             Document.objects.create(
@@ -253,45 +304,9 @@ class DocumentIngestionTests(APITestCase):
             )
             for index in range(2)
         ]
-
-        def make_prepared(document, chunk_index):
-            embedding = EmbeddingRecord(
-                chunk_index=chunk_index,
-                text=f"chunk for {document.title}",
-                token_count=12,
-                overlap_tokens=2,
-                source_unit_start=0,
-                source_unit_end=1,
-                embedding=[0.1, 0.2, 0.3],
-                model_name="sentence-transformers/test-local-model",
-                dimension=3,
-            )
-            return PreparedDocumentEmbeddings(
-                bucket="docs-bucket",
-                key=f"agent-123/documents/{document.id}.txt",
-                normalized_text=f"Normalized text for {document.title}",
-                chunks=[],
-                embeddings=[embedding],
-                records=[
-                    ChunkEmbeddingRecord(
-                        agent_id=str(document.agent_id),
-                        document_id=str(document.id),
-                        chunk_index=chunk_index,
-                        chunk_text=embedding.text,
-                        embedding=embedding.embedding,
-                        token_count=embedding.token_count,
-                        overlap_tokens=embedding.overlap_tokens,
-                        source_unit_start=embedding.source_unit_start,
-                        source_unit_end=embedding.source_unit_end,
-                        model_name=embedding.model_name,
-                        embedding_dimension=embedding.dimension,
-                    )
-                ],
-            )
-
         prepare_embeddings.side_effect = [
-            make_prepared(documents[0], 0),
-            make_prepared(documents[1], 1),
+            self._build_prepared_embeddings(documents[0], 0),
+            self._build_prepared_embeddings(documents[1], 1),
         ]
         replace_embeddings.return_value = {
             "index_type": "chromadb",
@@ -370,6 +385,146 @@ class DocumentIngestionTests(APITestCase):
         self.assertEqual(audit_log.status, EmbeddingRebuildAuditLog.Status.FAILED)
         self.assertEqual(audit_log.error_message, "embedding backend unavailable")
         self.assertIsNotNone(audit_log.completed_at)
+
+    @patch.dict("os.environ", {"AUTORAG_WEBHOOK_SECRET": "test-webhook-secret"}, clear=False)
+    @patch("agents.services.embedding_rebuild.DocumentProcessor.prepare_embeddings")
+    @patch("agents.services.vector_store.ChromaVectorStore.replace_embeddings")
+    def test_webhook_rebuild_accepts_signed_payload_for_target_agent(
+        self,
+        replace_embeddings,
+        prepare_embeddings,
+    ):
+        document = Document.objects.create(
+            owner=self.user,
+            agent=self.agent,
+            title="webhook.txt",
+            content_hash="webhook-hash",
+            mime_type="text/plain",
+            size_bytes=42,
+            status=Document.Status.UPLOADED,
+            file="docs-bucket/agent-123/documents/webhook.txt",
+        )
+        prepare_embeddings.return_value = self._build_prepared_embeddings(document, 0)
+        replace_embeddings.return_value = {
+            "index_type": "chromadb",
+            "collection_name": f"agent-{self.agent.id}",
+            "persist_path": "C:/tmp/chroma",
+            "record_count": 1,
+            "agent_id": str(self.agent.id),
+            "metric": "cosine",
+            "operation": "replace",
+        }
+        payload = {
+            "agent_id": str(self.agent.id),
+            "idempotency_key": "webhook-event-001",
+        }
+        raw_body = json.dumps(payload).encode("utf-8")
+        headers = self._signed_webhook_headers(raw_body, "test-webhook-secret")
+
+        response = self.client.generic(
+            "POST",
+            "/api/agents/rebuild-webhook/",
+            data=raw_body,
+            content_type="application/json",
+            **headers,
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["status"], "ok")
+        self.assertEqual(response.json()["trigger_source"], "automation")
+        self.assertEqual(response.json()["authentication_mode"], "signature")
+        self.assertEqual(response.json()["documents_processed"], 1)
+        self.assertEqual(response.json()["embedding_count"], 1)
+        self.assertEqual(response.json()["idempotency_key"], "webhook-event-001")
+        self.assertFalse(response.json()["idempotent_replay"])
+        self.assertIn("why_webhook_security", response.json())
+
+        audit_log = EmbeddingRebuildAuditLog.objects.get(agent=self.agent, idempotency_key="webhook-event-001")
+        self.assertEqual(audit_log.trigger_source, EmbeddingRebuildAuditLog.TriggerSource.AUTOMATION)
+        self.assertEqual(audit_log.status, EmbeddingRebuildAuditLog.Status.SUCCEEDED)
+
+    def test_webhook_rebuild_rejects_agent_key_for_wrong_agent(self):
+        other_agent = Agent.objects.create(name="Other Agent", owner=self.user)
+        raw_key = self.agent.generate_api_key()
+
+        response = self.client.post(
+            "/api/agents/rebuild-webhook/",
+            {
+                "agent_id": str(other_agent.id),
+                "idempotency_key": "webhook-event-002",
+            },
+            format="json",
+            HTTP_X_AGENT_KEY=raw_key,
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertIn("wrong agent", response.json()["detail"].lower())
+
+    @patch.dict("os.environ", {"AUTORAG_WEBHOOK_SECRET": "test-webhook-secret"}, clear=False)
+    @patch("agents.services.embedding_rebuild.DocumentProcessor.prepare_embeddings")
+    @patch("agents.services.vector_store.ChromaVectorStore.replace_embeddings")
+    def test_webhook_rebuild_reuses_existing_result_for_same_idempotency_key(
+        self,
+        replace_embeddings,
+        prepare_embeddings,
+    ):
+        document = Document.objects.create(
+            owner=self.user,
+            agent=self.agent,
+            title="repeat.txt",
+            content_hash="repeat-hash",
+            mime_type="text/plain",
+            size_bytes=42,
+            status=Document.Status.UPLOADED,
+            file="docs-bucket/agent-123/documents/repeat.txt",
+        )
+        prepare_embeddings.return_value = self._build_prepared_embeddings(document, 0)
+        replace_embeddings.return_value = {
+            "index_type": "chromadb",
+            "collection_name": f"agent-{self.agent.id}",
+            "persist_path": "C:/tmp/chroma",
+            "record_count": 1,
+            "agent_id": str(self.agent.id),
+            "metric": "cosine",
+            "operation": "replace",
+        }
+        payload = {
+            "agent_id": str(self.agent.id),
+            "idempotency_key": "webhook-event-repeat",
+        }
+        raw_body = json.dumps(payload).encode("utf-8")
+        headers = self._signed_webhook_headers(raw_body, "test-webhook-secret")
+
+        first_response = self.client.generic(
+            "POST",
+            "/api/agents/rebuild-webhook/",
+            data=raw_body,
+            content_type="application/json",
+            **headers,
+        )
+        second_response = self.client.generic(
+            "POST",
+            "/api/agents/rebuild-webhook/",
+            data=raw_body,
+            content_type="application/json",
+            **headers,
+        )
+
+        self.assertEqual(first_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(second_response.status_code, status.HTTP_200_OK)
+        self.assertFalse(first_response.json()["idempotent_replay"])
+        self.assertTrue(second_response.json()["idempotent_replay"])
+        self.assertEqual(second_response.json()["documents_processed"], 1)
+        self.assertEqual(second_response.json()["embedding_count"], 1)
+        self.assertEqual(
+            EmbeddingRebuildAuditLog.objects.filter(
+                agent=self.agent,
+                idempotency_key="webhook-event-repeat",
+            ).count(),
+            1,
+        )
+        prepare_embeddings.assert_called_once()
+        replace_embeddings.assert_called_once()
 
 
 class ChunkingUtilityTests(APITestCase):
