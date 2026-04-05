@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Agent, Document, EmbeddingRebuildAuditLog, QueryLog, UserProfile
+from .models import Agent, Document, EmbeddingRebuildAuditLog, QueryFeedback, QueryLog, UserProfile
 
 
 # -----------------------------
@@ -64,6 +64,13 @@ class QueryLogAdmin(admin.ModelAdmin):
     list_display = ("id", "agent", "owner", "latency_ms", "success", "created_at")
     list_filter = ("success", "agent")
     search_fields = ("agent__name", "owner__username", "query_text", "trace_id")
+
+
+@admin.register(QueryFeedback)
+class QueryFeedbackAdmin(admin.ModelAdmin):
+    list_display = ("id", "query_log", "owner", "rating", "created_at", "updated_at")
+    list_filter = ("rating",)
+    search_fields = ("query_log__query_text", "owner__username", "comment")
 
 
 @admin.register(EmbeddingRebuildAuditLog)

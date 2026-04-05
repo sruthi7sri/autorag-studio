@@ -248,6 +248,39 @@ class QueryLog(models.Model):
         return f"QueryLog({self.agent.name}, {self.created_at})"
 
 
+class QueryFeedback(models.Model):
+
+    class Rating(models.TextChoices):
+        THUMBS_UP = "thumbs_up", "Thumbs Up"
+        THUMBS_DOWN = "thumbs_down", "Thumbs Down"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="query_feedback",
+    )
+    query_log = models.OneToOneField(
+        QueryLog,
+        on_delete=models.CASCADE,
+        related_name="feedback",
+    )
+    rating = models.CharField(max_length=16, choices=Rating.choices)
+    comment = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["owner", "created_at"]),
+            models.Index(fields=["rating", "created_at"]),
+        ]
+
+    def __str__(self):
+        return f"QueryFeedback({self.query_log_id}, {self.rating})"
+
+
 class EmbeddingRebuildAuditLog(models.Model):
 
     class TriggerSource(models.TextChoices):

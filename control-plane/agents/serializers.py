@@ -1,6 +1,6 @@
 import hashlib
 from rest_framework import serializers
-from .models import Agent, Document, QueryLog
+from .models import Agent, Document, QueryFeedback, QueryLog
 from .services.storage import upload_document_to_s3
 
 
@@ -192,6 +192,8 @@ class WebhookEmbeddingRebuildSerializer(serializers.Serializer):
 
 class QueryHistorySerializer(serializers.ModelSerializer):
     agent_name = serializers.CharField(source="agent.name", read_only=True)
+    feedback_rating = serializers.CharField(source="feedback.rating", read_only=True)
+    feedback_comment = serializers.CharField(source="feedback.comment", read_only=True)
 
     class Meta:
         model = QueryLog
@@ -203,5 +205,28 @@ class QueryHistorySerializer(serializers.ModelSerializer):
             "latency_ms",
             "error_message",
             "trace_id",
+            "feedback_rating",
+            "feedback_comment",
             "created_at",
         ]
+
+
+class QueryFeedbackSerializer(serializers.ModelSerializer):
+    query_log_id = serializers.UUIDField(read_only=True)
+
+    class Meta:
+        model = QueryFeedback
+        fields = [
+            "id",
+            "query_log_id",
+            "rating",
+            "comment",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "query_log_id", "created_at", "updated_at"]
+
+
+class QueryFeedbackRequestSerializer(serializers.Serializer):
+    rating = serializers.ChoiceField(choices=QueryFeedback.Rating.choices)
+    comment = serializers.CharField(required=False, allow_blank=True)

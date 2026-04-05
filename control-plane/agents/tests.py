@@ -13,7 +13,7 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from .models import Agent, Document, EmbeddingRebuildAuditLog
+from .models import Agent, Document, EmbeddingRebuildAuditLog, QueryFeedback, QueryLog
 from .services.chunking import DocumentChunker
 from .services.embeddings import EmbeddingRecord, EmbeddingService
 from .services.vector_store import ChunkEmbeddingRecord, ChromaVectorStore, LocalFileVectorStore
@@ -525,6 +525,203 @@ class DocumentIngestionTests(APITestCase):
         )
         prepare_embeddings.assert_called_once()
         replace_embeddings.assert_called_once()
+
+
+class FeedbackAndMetricsTests(APITestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            username="metrics-user", password="password123"
+        )
+        self.other_user = get_user_model().objects.create_user(
+            username="other-user", password="password123"
+        )
+        self.agent_a = Agent.objects.create(name="Metrics Agent A", owner=self.user)
+        self.agent_b = Agent.objects.create(name="Metrics Agent B", owner=self.user)
+        self.agent_other = Agent.objects.create(name="Other Agent", owner=self.other_user)
+
+    def _login(self, username="metrics-user", password="password123"):
+        response = self.client.post(
+            reverse("token_obtain_pair"),
+            {"username": username, "password": password},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access']}")
+
+    def test_feedback_endpoint_creates_or_updates_feedback_for_query_log(self):
+        self._login()
+        query_log = QueryLog.objects.create(
+            owner=self.user,
+            agent=self.agent_a,
+            query_text="How fresh is the index?",
+            retrieved_document_ids=["doc-1"],
+            output_text="It is fresh.",
+            latency_ms=85,
+            model_name="mock-model",
+            token_usage={},
+            success=True,
+            error_message=None,
+            trace_id="trace-1",
+        )
+
+        create_response = self.client.post(
+            f"/api/queries/{query_log.id}/feedback/",
+            {"rating": "thumbs_up", "comment": "Helpful answer."},
+            format="json",
+        )
+
+        self.assertEqual(create_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(create_response.data["rating"], "thumbs_up")
+        self.assertEqual(create_response.data["comment"], "Helpful answer.")
+        self.assertIn("why_feedback", create_response.data)
+        self.assertEqual(QueryFeedback.objects.filter(query_log=query_log).count(), 1)
+
+        update_response = self.client.post(
+            f"/api/queries/{query_log.id}/feedback/",
+            {"rating": "thumbs_down", "comment": "Grounding was weak."},
+            format="json",
+        )
+
+        self.assertEqual(update_response.status_code, status.HTTP_200_OK)
+        feedback = QueryFeedback.objects.get(query_log=query_log)
+        self.assertEqual(feedback.rating, "thumbs_down")
+        self.assertEqual(feedback.comment, "Grounding was weak.")
+        self.assertEqual(QueryFeedback.objects.filter(query_log=query_log).count(), 1)
+
+    def test_feedback_endpoint_preserves_owner_isolation(self):
+        self._login(username="other-user")
+        query_log = QueryLog.objects.create(
+            owner=self.user,
+            agent=self.agent_a,
+            query_text="Private query",
+            retrieved_document_ids=[],
+            output_text="Private answer",
+            latency_ms=90,
+            model_name="mock-model",
+            token_usage={},
+            success=True,
+            error_message=None,
+            trace_id="trace-private",
+        )
+
+        response = self.client.post(
+            f"/api/queries/{query_log.id}/feedback/",
+            {"rating": "thumbs_up"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_agent_metrics_endpoint_aggregates_queries_rebuilds_and_feedback(self):
+        self._login()
+
+        log_a1 = QueryLog.objects.create(
+            owner=self.user,
+            agent=self.agent_a,
+            query_text="Question A1",
+            retrieved_document_ids=["doc-a1"],
+            output_text="Answer A1",
+            latency_ms=100,
+            model_name="mock-model",
+            token_usage={},
+            success=True,
+            error_message=None,
+            trace_id="trace-a1",
+        )
+        log_a2 = QueryLog.objects.create(
+            owner=self.user,
+            agent=self.agent_a,
+            query_text="Question A2",
+            retrieved_document_ids=["doc-a2"],
+            output_text="Answer A2",
+            latency_ms=300,
+            model_name="mock-model",
+            token_usage={},
+            success=True,
+            error_message=None,
+            trace_id="trace-a2",
+        )
+        log_b1 = QueryLog.objects.create(
+            owner=self.user,
+            agent=self.agent_b,
+            query_text="Question B1",
+            retrieved_document_ids=["doc-b1"],
+            output_text="Answer B1",
+            latency_ms=200,
+            model_name="mock-model",
+            token_usage={},
+            success=True,
+            error_message=None,
+            trace_id="trace-b1",
+        )
+        QueryLog.objects.create(
+            owner=self.other_user,
+            agent=self.agent_other,
+            query_text="Other question",
+            retrieved_document_ids=[],
+            output_text="Other answer",
+            latency_ms=999,
+            model_name="mock-model",
+            token_usage={},
+            success=True,
+            error_message=None,
+            trace_id="trace-other",
+        )
+
+        QueryFeedback.objects.create(owner=self.user, query_log=log_a1, rating="thumbs_up", comment="Good")
+        QueryFeedback.objects.create(owner=self.user, query_log=log_a2, rating="thumbs_down", comment="Bad")
+        QueryFeedback.objects.create(owner=self.user, query_log=log_b1, rating="thumbs_up", comment="")
+
+        EmbeddingRebuildAuditLog.objects.create(
+            owner=self.user,
+            agent=self.agent_a,
+            trigger_source=EmbeddingRebuildAuditLog.TriggerSource.MANUAL,
+            status=EmbeddingRebuildAuditLog.Status.SUCCEEDED,
+            started_at=log_a1.created_at,
+            completed_at=log_a1.created_at,
+            document_count=1,
+            embedding_count=2,
+        )
+        EmbeddingRebuildAuditLog.objects.create(
+            owner=self.user,
+            agent=self.agent_a,
+            trigger_source=EmbeddingRebuildAuditLog.TriggerSource.AUTOMATION,
+            status=EmbeddingRebuildAuditLog.Status.SUCCEEDED,
+            started_at=log_a2.created_at,
+            completed_at=log_a2.created_at,
+            document_count=1,
+            embedding_count=2,
+        )
+        EmbeddingRebuildAuditLog.objects.create(
+            owner=self.user,
+            agent=self.agent_b,
+            trigger_source=EmbeddingRebuildAuditLog.TriggerSource.MANUAL,
+            status=EmbeddingRebuildAuditLog.Status.SUCCEEDED,
+            started_at=log_b1.created_at,
+            completed_at=log_b1.created_at,
+            document_count=1,
+            embedding_count=1,
+        )
+
+        response = self.client.get("/api/metrics/agents/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        payload = response.json()
+        self.assertEqual(payload["summary"]["agent_count"], 2)
+        self.assertEqual(payload["summary"]["total_queries"], 3)
+        self.assertEqual(payload["summary"]["total_rebuilds"], 3)
+        self.assertEqual(payload["summary"]["total_feedback"], 3)
+        self.assertIn("why_observability", payload)
+
+        metrics_by_agent = {item["agent_name"]: item for item in payload["agents"]}
+        self.assertEqual(metrics_by_agent["Metrics Agent A"]["total_queries"], 2)
+        self.assertEqual(metrics_by_agent["Metrics Agent A"]["average_latency_ms"], 200.0)
+        self.assertEqual(metrics_by_agent["Metrics Agent A"]["rebuild_count"], 2)
+        self.assertEqual(metrics_by_agent["Metrics Agent A"]["feedback_counts"]["thumbs_up"], 1)
+        self.assertEqual(metrics_by_agent["Metrics Agent A"]["feedback_counts"]["thumbs_down"], 1)
+        self.assertEqual(metrics_by_agent["Metrics Agent B"]["total_queries"], 1)
+        self.assertEqual(metrics_by_agent["Metrics Agent B"]["average_latency_ms"], 200.0)
+        self.assertEqual(metrics_by_agent["Metrics Agent B"]["feedback_counts"]["total"], 1)
 
 
 class ChunkingUtilityTests(APITestCase):
