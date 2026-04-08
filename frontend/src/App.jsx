@@ -3,6 +3,7 @@ import Agents from './pages/Agents'
 import Uploads from './pages/Uploads'
 import Chat from './pages/Chat'
 import QueryHistory from './pages/QueryHistory'
+import Metrics from './pages/Metrics'
 import Login from './pages/Login'
 import Signup from './pages/Signup'
 import { clearAccessToken, isAuthenticated } from './lib/auth'
@@ -12,6 +13,7 @@ const navItems = [
   { label: 'Uploads', path: '/uploads', meta: 'Data ingestion' },
   { label: 'History', path: '/queries', meta: 'Trace transparency' },
   { label: 'Chat', path: '/chat', meta: 'Operator console' },
+  { label: 'Metrics', path: '/metrics', meta: 'Usage & quality' },
 ]
 
 function ProtectedRoute({ children }) {
@@ -102,6 +104,7 @@ function App() {
                   <Route path="/uploads" element={<Uploads />} />
                   <Route path="/queries" element={<QueryHistory />} />
                   <Route path="/chat" element={<Chat />} />
+                  <Route path="/metrics" element={<Metrics />} />
                 </Routes>
               </DashboardLayout>
             </ProtectedRoute>

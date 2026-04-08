@@ -1,6 +1,5 @@
 import { startTransition, useEffect, useState } from 'react'
 import api from '../lib/api'
-import runtimeApi from '../lib/runtimeApi'
 
 function Chat() {
   const [agents, setAgents] = useState([])
@@ -9,6 +8,7 @@ function Chat() {
   const [error, setError] = useState('')
   const [sessionRuns, setSessionRuns] = useState([])
   const [activeRun, setActiveRun] = useState(null)
+  const [feedbackState, setFeedbackState] = useState({})
   const [form, setForm] = useState({
     agentId: '',
     apiKey: '',
@@ -59,8 +59,8 @@ function Chat() {
     setSubmitting(true)
 
     try {
-      const response = await runtimeApi.post(
-        '/query',
+      const response = await api.post(
+        '/api/query/',
         {
           query: form.query.trim(),
           top_k: Number(form.topK),
@@ -74,7 +74,7 @@ function Chat() {
       )
 
       const run = {
-        id: `${Date.now()}`,
+        id: response?.data?.query_log_id || `${Date.now()}`,
         createdAt: new Date().toISOString(),
         request: {
           agentId: form.agentId,
@@ -90,7 +90,7 @@ function Chat() {
       setForm((prev) => ({ ...prev, query: '' }))
     } catch (err) {
       const detail = err?.response?.data?.detail
-      setError(detail || 'Runtime query failed. Check Ollama, the RAG service, and the pasted agent key.')
+      setError(detail || 'Query failed. Check runtime service availability and the pasted agent key.')
       console.error(err)
     } finally {
       setSubmitting(false)
@@ -104,8 +104,55 @@ function Chat() {
   const generation = result?.generation
   const retrievalDebug = result?.retrieval_debug
   const latency = result?.latency
+  const queryLogId = activeRun?.response?.query_log_id
+  const activeFeedback = queryLogId ? feedbackState[queryLogId] || {} : null
   const hasMismatch =
     Boolean(runtimeAgent?.id) && Boolean(form.agentId) && runtimeAgent.id !== form.agentId
+
+  const updateFeedbackState = (updates) => {
+    if (!queryLogId) {
+      return
+    }
+    setFeedbackState((prev) => ({
+      ...prev,
+      [queryLogId]: {
+        ...(prev[queryLogId] || {}),
+        ...updates,
+      },
+    }))
+  }
+
+  const submitFeedback = async () => {
+    if (!queryLogId) {
+      return
+    }
+    const rating = activeFeedback?.rating
+    if (!rating) {
+      updateFeedbackState({ error: 'Select thumbs up or thumbs down before submitting.' })
+      return
+    }
+
+    updateFeedbackState({ submitting: true, error: '', submitted: false })
+    try {
+      const response = await api.post(`/api/queries/${queryLogId}/feedback/`, {
+        rating,
+        comment: (activeFeedback?.comment || '').trim(),
+      })
+      updateFeedbackState({
+        submitting: false,
+        submitted: true,
+        whyFeedback: response?.data?.why_feedback || '',
+      })
+    } catch (err) {
+      const detail = err?.response?.data?.detail
+      updateFeedbackState({
+        submitting: false,
+        submitted: false,
+        error: detail || 'Unable to submit feedback right now.',
+      })
+      console.error(err)
+    }
+  }
 
   return (
     <section className="space-y-8">
@@ -309,6 +356,76 @@ function Chat() {
                 <div className="mt-4 rounded-2xl border border-slate-800/70 bg-slate-900/40 p-4">
                   <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Total latency</p>
                   <p className="mt-2 text-2xl font-semibold text-white">{latency?.total_ms ?? 'n/a'}</p>
+                </div>
+
+                <div className="mt-4 rounded-2xl border border-slate-800/70 bg-slate-900/40 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Feedback</p>
+                    {activeFeedback?.submitted ? (
+                      <span className="rounded-full border border-emerald-400/40 bg-emerald-500/10 px-3 py-1 text-xs uppercase tracking-[0.2em] text-emerald-100">
+                        Submitted
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {!queryLogId ? (
+                    <p className="mt-3 text-sm text-slate-300">
+                      Feedback is unavailable for this run because no query log ID was returned.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="mt-3 flex gap-3">
+                        <button
+                          type="button"
+                          onClick={() => updateFeedbackState({ rating: 'thumbs_up', error: '' })}
+                          className={`rounded-xl border px-4 py-2 text-sm ${
+                            activeFeedback?.rating === 'thumbs_up'
+                              ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-100'
+                              : 'border-slate-700/80 bg-slate-950/40 text-slate-200'
+                          }`}
+                        >
+                          Thumbs up
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateFeedbackState({ rating: 'thumbs_down', error: '' })}
+                          className={`rounded-xl border px-4 py-2 text-sm ${
+                            activeFeedback?.rating === 'thumbs_down'
+                              ? 'border-rose-400/60 bg-rose-500/15 text-rose-100'
+                              : 'border-slate-700/80 bg-slate-950/40 text-slate-200'
+                          }`}
+                        >
+                          Thumbs down
+                        </button>
+                      </div>
+
+                      <textarea
+                        className="mt-3 min-h-[90px] w-full rounded-2xl border border-slate-800/70 bg-slate-950/40 px-4 py-3 text-sm text-white outline-none focus:border-cyan-300/70"
+                        placeholder="Optional: share what improved or what was missing."
+                        value={activeFeedback?.comment || ''}
+                        onChange={(event) =>
+                          updateFeedbackState({ comment: event.target.value, error: '' })
+                        }
+                      />
+
+                      {activeFeedback?.error ? (
+                        <p className="mt-2 text-sm text-rose-200">{activeFeedback.error}</p>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        onClick={submitFeedback}
+                        disabled={Boolean(activeFeedback?.submitting)}
+                        className="mt-3 rounded-xl border border-cyan-300/60 bg-cyan-500/10 px-4 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-cyan-100 disabled:opacity-70"
+                      >
+                        {activeFeedback?.submitting ? 'Submitting...' : 'Submit feedback'}
+                      </button>
+
+                      {activeFeedback?.whyFeedback ? (
+                        <p className="mt-3 text-sm text-slate-300">{activeFeedback.whyFeedback}</p>
+                      ) : null}
+                    </>
+                  )}
                 </div>
               </>
             )}
