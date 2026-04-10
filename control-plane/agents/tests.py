@@ -8,6 +8,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 from rest_framework import status
@@ -283,6 +284,27 @@ class DocumentIngestionTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_processing_endpoint_returns_structured_failure_for_missing_file_reference(self):
+        self._login()
+        document = Document.objects.create(
+            owner=self.user,
+            agent=self.agent,
+            title="missing.txt",
+            content_hash="missing-hash",
+            mime_type="text/plain",
+            size_bytes=0,
+            status=Document.Status.UPLOADED,
+            file="",
+        )
+
+        response = self.client.post(f"/api/documents/{document.id}/process/")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["status"], "failed")
+        self.assertIn("missing its stored file reference", response.data["detail"])
+        document.refresh_from_db()
+        self.assertEqual(document.status, Document.Status.FAILED)
+
     @patch("agents.services.embedding_rebuild.DocumentProcessor.prepare_embeddings")
     @patch("agents.services.vector_store.ChromaVectorStore.replace_embeddings")
     def test_rebuild_embeddings_endpoint_reindexes_agent_documents_and_writes_audit_log(
@@ -386,6 +408,24 @@ class DocumentIngestionTests(APITestCase):
         self.assertEqual(audit_log.error_message, "embedding backend unavailable")
         self.assertIsNotNone(audit_log.completed_at)
 
+    def test_rebuild_embeddings_endpoint_fails_cleanly_when_agent_has_no_documents(self):
+        self._login()
+
+        response = self.client.post(
+            f"/api/agents/{self.agent.id}/rebuild-embeddings/",
+            {"trigger_source": "manual"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["status"], "failed")
+        self.assertIn("No documents are attached", response.data["message"])
+        self.assertIn("why_resilience", response.data)
+
+        audit_log = EmbeddingRebuildAuditLog.objects.get(agent=self.agent)
+        self.assertEqual(audit_log.status, EmbeddingRebuildAuditLog.Status.FAILED)
+        self.assertIn("No documents are attached", audit_log.error_message)
+
     @patch.dict("os.environ", {"AUTORAG_WEBHOOK_SECRET": "test-webhook-secret"}, clear=False)
     @patch("agents.services.embedding_rebuild.DocumentProcessor.prepare_embeddings")
     @patch("agents.services.vector_store.ChromaVectorStore.replace_embeddings")
@@ -459,6 +499,19 @@ class DocumentIngestionTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertIn("wrong agent", response.json()["detail"].lower())
+
+    def test_webhook_rebuild_rejects_invalid_payload_with_structured_errors(self):
+        response = self.client.post(
+            "/api/agents/rebuild-webhook/",
+            {
+                "agent_id": str(self.agent.id),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["detail"], "Invalid automation rebuild request.")
+        self.assertIn("idempotency_key", response.json()["errors"])
 
     @patch.dict("os.environ", {"AUTORAG_WEBHOOK_SECRET": "test-webhook-secret"}, clear=False)
     @patch("agents.services.embedding_rebuild.DocumentProcessor.prepare_embeddings")
@@ -722,6 +775,110 @@ class FeedbackAndMetricsTests(APITestCase):
         self.assertEqual(metrics_by_agent["Metrics Agent B"]["total_queries"], 1)
         self.assertEqual(metrics_by_agent["Metrics Agent B"]["average_latency_ms"], 200.0)
         self.assertEqual(metrics_by_agent["Metrics Agent B"]["feedback_counts"]["total"], 1)
+
+
+class QueryExecutionTests(APITestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            username="query-user", password="password123"
+        )
+        self.agent = Agent.objects.create(name="Query Agent", owner=self.user)
+        self.raw_key = self.agent.generate_api_key()
+
+    def _post_query(self, payload):
+        return self.client.post(
+            "/api/query/",
+            payload,
+            format="json",
+            HTTP_X_AGENT_KEY=self.raw_key,
+        )
+
+    def test_secure_query_logs_graceful_no_context_results(self):
+        runtime_payload = {
+            "mode": "rag_generation",
+            "result": {
+                "status": "no_context",
+                "answer": "No evidence available yet.",
+                "retrieved_chunks": [],
+                "generation": {"model": "llama3.2", "done": False},
+                "latency": {"total_ms": 14},
+                "error": {"detail": "No indexed chunks were retrieved for this query."},
+            },
+        }
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return json.dumps(runtime_payload).encode("utf-8")
+
+        with patch("agents.views_query.urllib_request.urlopen", return_value=FakeResponse()):
+            response = self._post_query({"query": "What is the PTO policy?", "top_k": 3})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        query_log = QueryLog.objects.get(id=response.data["query_log_id"])
+        self.assertFalse(query_log.success)
+        self.assertEqual(query_log.error_message, "No indexed chunks were retrieved for this query.")
+
+    def test_secure_query_logs_runtime_outage(self):
+        with patch("agents.views_query.urllib_request.urlopen", side_effect=Exception("connection refused")):
+            response = self._post_query({"query": "hello"})
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertIn("Unable to reach runtime query service", response.data["detail"])
+        query_log = QueryLog.objects.get(id=response.data["query_log_id"])
+        self.assertFalse(query_log.success)
+        self.assertIn("connection refused", query_log.error_message)
+
+
+class DemoSeedCommandTests(APITestCase):
+    @patch("agents.management.commands.seed_demo_data.EmbeddingRebuildService.rebuild_agent_embeddings")
+    @patch("agents.management.commands.seed_demo_data.DocumentProcessor.process")
+    @patch("agents.management.commands.seed_demo_data.upload_document_to_s3")
+    def test_seed_demo_data_creates_agents_documents_and_demo_activity(
+        self,
+        upload_document_to_s3,
+        process_document,
+        rebuild_agent_embeddings,
+    ):
+        upload_document_to_s3.side_effect = lambda agent_id, document_id, uploaded_file: (
+            "docs-bucket",
+            f"agent-{agent_id}/documents/{document_id}-{uploaded_file.name}",
+            f"s3://docs-bucket/agent-{agent_id}/documents/{document_id}-{uploaded_file.name}",
+        )
+
+        def process_side_effect(document):
+            document.status = Document.Status.EMBEDDED
+            document.chunk_count = 1
+            document.embedding_model = "sentence-transformers/all-MiniLM-L6-v2"
+            document.embedding_dimension = 3
+            document.processing_error = None
+            document.save(
+                update_fields=[
+                    "status",
+                    "chunk_count",
+                    "embedding_model",
+                    "embedding_dimension",
+                    "processing_error",
+                    "updated_at",
+                ]
+            )
+            return {"status": "embedded"}
+
+        process_document.side_effect = process_side_effect
+        rebuild_agent_embeddings.return_value = {"status": "ok", "message": "done"}
+
+        call_command("seed_demo_data", username="demo_user", password="DemoPass123!", reset=True)
+
+        user = get_user_model().objects.get(username="demo_user")
+        self.assertEqual(Agent.objects.filter(owner=user, name__startswith="Demo - ").count(), 2)
+        self.assertEqual(Document.objects.filter(owner=user).count(), 4)
+        self.assertEqual(QueryLog.objects.filter(owner=user).count(), 2)
+        self.assertEqual(QueryFeedback.objects.filter(owner=user).count(), 2)
 
 
 class ChunkingUtilityTests(APITestCase):

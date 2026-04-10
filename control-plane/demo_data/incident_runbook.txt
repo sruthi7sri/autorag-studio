@@ -1,0 +1,7 @@
+Incident Runbook
+
+For any Sev-1 incident, the primary on-call responder must acknowledge the alert immediately.
+Within the first 15 minutes, the incident commander opens the war room, assigns an external communications lead, and posts an initial customer update.
+Responders should capture timestamps for mitigation steps in the incident timeline.
+After impact stabilizes, the team schedules a post-incident review within two business days.
+

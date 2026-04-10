@@ -5,7 +5,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from rag_service.main import app
-from rag_service.services.exceptions import EmbeddingDependencyError
+from rag_service.services.exceptions import EmbeddingDependencyError, LocalLLMConnectionError
 from rag_service.services.prompt_builder import RagPromptBuilder
 from rag_service.services.query_service import QueryService
 from rag_service.services.rag_pipeline import RAGQueryService
@@ -246,6 +246,91 @@ class RagQueryServiceTests(unittest.TestCase):
         self.assertIn("user experience", result["latency"]["explanation"])
         self.assertIn("Alpha evidence", result["prompt"]["user_message"])
         self.assertEqual(llm_service.model_name, "llama3.2")
+
+    def test_execute_returns_graceful_no_context_without_calling_llm(self):
+        class FakeRetrievalService:
+            def execute(self, query, agent_context=None, top_k=5):
+                return {
+                    "query": query,
+                    "top_k": top_k,
+                    "retrieval_latency_ms": 8,
+                    "retrieval_debug": {
+                        "query": query,
+                        "top_k": top_k,
+                        "retrieval_count": 0,
+                        "chunks": [],
+                        "explanation": "debug info",
+                    },
+                    "retrieval_count": 0,
+                    "retrieved_chunks": [],
+                    "empty_retrieval": True,
+                }
+
+        class FakeLlmService:
+            default_model = "llama3.2"
+
+            def generate(self, *, system_prompt, user_prompt, model_name=None):
+                raise AssertionError("LLM should be skipped when retrieval returns no chunks.")
+
+        service = RAGQueryService(
+            retrieval_service=FakeRetrievalService(),
+            prompt_builder=RagPromptBuilder(),
+            llm_service=FakeLlmService(),
+        )
+
+        result = service.execute(query="What is the answer?", agent_context={"agent_id": "agent-1"}, top_k=2)
+
+        self.assertEqual(result["status"], "no_context")
+        self.assertEqual(result["llm_provider"], "skipped")
+        self.assertEqual(result["error"]["code"], "empty_retrieval")
+        self.assertEqual(result["generation"]["done_reason"], "no_retrieval_context")
+
+    def test_execute_returns_degraded_payload_when_llm_unavailable(self):
+        class FakeRetrievalService:
+            def execute(self, query, agent_context=None, top_k=5):
+                return {
+                    "query": query,
+                    "top_k": top_k,
+                    "retrieval_latency_ms": 12,
+                    "retrieval_debug": {
+                        "query": query,
+                        "top_k": top_k,
+                        "retrieval_count": 1,
+                        "chunks": [],
+                        "explanation": "debug info",
+                    },
+                    "retrieval_count": 1,
+                    "retrieved_chunks": [
+                        {
+                            "document_id": "doc-1",
+                            "chunk_index": 0,
+                            "chunk_text": "Alpha evidence",
+                            "score": 0.95,
+                            "distance": 0.05,
+                            "metadata": {},
+                        }
+                    ],
+                    "empty_retrieval": False,
+                }
+
+        class FailingLlmService:
+            default_model = "llama3.2"
+
+            def generate(self, *, system_prompt, user_prompt, model_name=None):
+                raise LocalLLMConnectionError("Unable to reach Ollama.")
+
+        service = RAGQueryService(
+            retrieval_service=FakeRetrievalService(),
+            prompt_builder=RagPromptBuilder(),
+            llm_service=FailingLlmService(),
+        )
+
+        result = service.execute(query="What is the answer?", agent_context={"agent_id": "agent-1"}, top_k=2)
+
+        self.assertEqual(result["status"], "degraded")
+        self.assertEqual(result["error"]["code"], "local_llm_connection_error")
+        self.assertEqual(result["generation"]["done_reason"], "generation_failed")
+        self.assertIn("local LLM could not generate", result["answer"])
 
 
 class ApiErrorHandlingTests(unittest.TestCase):

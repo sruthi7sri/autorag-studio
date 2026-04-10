@@ -88,6 +88,7 @@ class QueryService:
             query,
             json.dumps(retrieval_debug_chunks, ensure_ascii=True),
         )
+        empty_retrieval = len(matches) == 0
 
         return {
             "query": query,
@@ -100,8 +101,10 @@ class QueryService:
             "retrieval_latency_ms": retrieval_latency_ms,
             "retrieval_debug": retrieval_debug,
             "retrieved_chunks": [match.to_dict() for match in matches],
+            "empty_retrieval": empty_retrieval,
             "message": (
-                "Semantic retrieval completed. Cosine similarity over normalized embeddings "
-                "returned the closest chunk matches."
+                "Semantic retrieval completed, but no indexed chunks matched this query strongly enough to ground an answer."
+                if empty_retrieval
+                else "Semantic retrieval completed. Cosine similarity over normalized embeddings returned the closest chunk matches."
             ),
         }

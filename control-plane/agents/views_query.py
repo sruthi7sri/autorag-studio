@@ -18,6 +18,35 @@ class SecureAgentQueryView(APIView):
     authentication_classes = [AgentAPIKeyAuthentication]
     permission_classes = []
 
+    def _log_query(
+        self,
+        *,
+        agent,
+        query_text: str,
+        retrieved_ids: list[str] | None = None,
+        output_text: str = "",
+        latency: int = 0,
+        model_name: str = "",
+        token_usage: dict | None = None,
+        success: bool,
+        error_message: str | None = None,
+        request=None,
+    ):
+        return QueryLog.objects.create(
+            owner=agent.owner,
+            agent=agent,
+            query_text=query_text,
+            retrieved_document_ids=retrieved_ids or [],
+            output_text=output_text,
+            latency_ms=latency,
+            model_name=model_name,
+            token_usage=token_usage or {},
+            success=success,
+            error_message=error_message,
+            ip_address=request.META.get("REMOTE_ADDR") if request is not None else None,
+            trace_id=str(uuid.uuid4()),
+        )
+
     def post(self, request):
         start_time = time.time()
 
@@ -65,10 +94,41 @@ class SecureAgentQueryView(APIView):
                     details.update(error_payload)
             except Exception:
                 details["upstream_status"] = exc.code
+            latency = int((time.time() - start_time) * 1000)
+            log = self._log_query(
+                agent=agent,
+                query_text=query_text,
+                latency=latency,
+                success=False,
+                error_message=str(details.get("detail") or "Runtime query failed."),
+                request=request,
+            )
+            details["query_log_id"] = str(log.id)
+            details["why_resilience"] = (
+                "Graceful query failures keep the system observable so teams can distinguish retrieval, "
+                "runtime, and generation problems without losing the user request context."
+            )
             return Response(details, status=exc.code)
         except Exception as exc:
+            latency = int((time.time() - start_time) * 1000)
+            detail = f"Unable to reach runtime query service: {exc}"
+            log = self._log_query(
+                agent=agent,
+                query_text=query_text,
+                latency=latency,
+                success=False,
+                error_message=detail,
+                request=request,
+            )
             return Response(
-                {"detail": f"Unable to reach runtime query service: {exc}"},
+                {
+                    "detail": detail,
+                    "query_log_id": str(log.id),
+                    "why_resilience": (
+                        "Graceful query failures keep the system observable so teams can recover from dependency "
+                        "outages without losing the request audit trail."
+                    ),
+                },
                 status=503,
             )
 
@@ -94,19 +154,22 @@ class SecureAgentQueryView(APIView):
             latency = int((time.time() - start_time) * 1000)
 
         generation = result.get("generation", {}) if isinstance(result, dict) else {}
-        log = QueryLog.objects.create(
-            owner=agent.owner,
+        result_status = (result.get("status") if isinstance(result, dict) else "") or "ok"
+        error_message = ""
+        if isinstance(result, dict) and isinstance(result.get("error"), dict):
+            error_message = str(result["error"].get("detail") or "").strip()
+        success = result_status == "ok"
+        log = self._log_query(
             agent=agent,
             query_text=query_text,
-            retrieved_document_ids=retrieved_ids,
+            retrieved_ids=retrieved_ids,
             output_text=answer,
-            latency_ms=latency,
+            latency=latency,
             model_name=(generation.get("model") if isinstance(generation, dict) else "") or model_name,
             token_usage=generation if isinstance(generation, dict) else {},
-            success=True,
-            error_message=None,
-            ip_address=request.META.get("REMOTE_ADDR"),
-            trace_id=str(uuid.uuid4()),
+            success=success,
+            error_message=error_message or None,
+            request=request,
         )
 
         if not isinstance(response_payload, dict):

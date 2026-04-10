@@ -54,6 +54,9 @@ class DocumentProcessor:
         except ValidationError as exc:
             self.mark_failed(document, exc)
             raise
+        except Exception as exc:
+            self.mark_failed(document, exc)
+            raise ValidationError(self._format_error(exc))
 
         processed_at = timezone.now()
         self.mark_embedded(document, prepared, processed_at=processed_at)
@@ -84,6 +87,12 @@ class DocumentProcessor:
         )
 
     def prepare_embeddings(self, document) -> PreparedDocumentEmbeddings:
+        file_reference = (getattr(document.file, "name", "") or "").strip()
+        if not file_reference:
+            raise ValidationError(
+                "This document is missing its stored file reference. Re-upload it before processing."
+            )
+
         payload, bucket, key = download_document_from_s3(file_reference=document.file.name)
         extracted_text = self._extract_text(document, payload)
         normalized_text = self._normalize_text(extracted_text)
@@ -94,7 +103,19 @@ class DocumentProcessor:
         if not chunks:
             raise ValidationError("Chunking produced no retrievable text windows.")
 
-        embeddings = self.embedding_service.embed_chunks(chunks)
+        try:
+            embeddings = self.embedding_service.embed_chunks(chunks)
+        except ValidationError:
+            raise
+        except Exception as exc:
+            raise ValidationError(
+                "Embedding generation failed. Verify the embedding model is installed and available."
+            ) from exc
+
+        if not embeddings:
+            raise ValidationError(
+                "Embedding generation returned no vectors. Verify the embedding model is available and try again."
+            )
         if len(embeddings) != len(chunks):
             raise ValidationError("Embedding generation returned an unexpected chunk count.")
 
@@ -158,6 +179,10 @@ class DocumentProcessor:
     def mark_failed(self, document, exc: ValidationError | Exception) -> None:
         document.status = document.Status.FAILED
         document.processing_error = self._format_error(exc)
+        document.chunk_count = 0
+        document.embedding_model = ""
+        document.embedding_dimension = 0
+        document.embeddings_generated_at = None
         document.save(
             update_fields=[
                 "status",
