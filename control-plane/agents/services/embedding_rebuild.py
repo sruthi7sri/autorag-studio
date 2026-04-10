@@ -66,6 +66,15 @@ class EmbeddingRebuildService:
         )
 
         documents = list(agent.documents.order_by("created_at", "id"))
+        if not documents:
+            return self._handle_failure(
+                audit_log=audit_log,
+                agent=agent,
+                current_document=None,
+                exc=ValidationError(
+                    "No documents are attached to this agent yet. Upload at least one document before rebuilding embeddings."
+                ),
+            )
         prepared_documents: list[tuple[object, object]] = []
         current_document = None
 
@@ -115,13 +124,12 @@ class EmbeddingRebuildService:
                 exc=exc,
             )
         except Exception as exc:  # pragma: no cover - defensive path
-            self._handle_failure(
+            return self._handle_failure(
                 audit_log=audit_log,
                 agent=agent,
                 current_document=current_document,
                 exc=exc,
             )
-            raise
 
     def _get_existing_result(self, *, agent, owner, trigger_source: str, idempotency_key: str):
         if idempotency_key:
@@ -234,4 +242,4 @@ class EmbeddingRebuildService:
             audit_log.id,
             error_message,
         )
-        raise ValidationError(error_message)
+        return self._build_response(audit_log=audit_log)

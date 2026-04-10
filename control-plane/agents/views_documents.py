@@ -2,6 +2,7 @@ from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 
 from .models import Document
 from .serializers import DocumentUploadSerializer, DocumentListSerializer
@@ -71,5 +72,20 @@ class DocumentProcessView(APIView):
         if not document:
             return Response({"detail": "Document not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        result = processor.process(document)
+        try:
+            result = processor.process(document)
+        except ValidationError as exc:
+            detail = processor._format_error(exc)
+            return Response(
+                {
+                    "status": "failed",
+                    "detail": detail,
+                    "document_id": str(document.id),
+                    "why_resilience": (
+                        "Resilient AI systems need clear processing failures so operators know whether the "
+                        "problem was missing content, embedding generation, or storage access."
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response(result, status=status.HTTP_200_OK)

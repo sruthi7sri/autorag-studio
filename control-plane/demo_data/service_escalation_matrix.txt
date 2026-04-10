@@ -1,0 +1,6 @@
+Service Escalation Matrix
+
+Payments and authentication services page the platform team directly for Sev-1 incidents.
+Customer support joins Sev-1 incidents after the first status update is drafted.
+Engineering management must be paged if customer impact exceeds 30 minutes.
+The comms lead owns customer updates every 30 minutes until resolution.

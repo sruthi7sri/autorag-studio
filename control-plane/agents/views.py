@@ -104,16 +104,34 @@ def rebuild_embeddings_webhook(request):
     raw_body = request.body
     signed_request = _is_valid_webhook_signature(request, raw_body)
     serializer = WebhookEmbeddingRebuildSerializer(data=request.data or {})
-    serializer.is_valid(raise_exception=True)
+    if not serializer.is_valid():
+        return Response(
+            {
+                "detail": "Invalid automation rebuild request.",
+                "errors": serializer.errors,
+                "why_webhook_security": (
+                    "Automation endpoints must validate their inputs so malformed payloads cannot trigger "
+                    "the wrong rebuild job or create hard-to-debug side effects."
+                ),
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     agent_id = serializer.validated_data["agent_id"]
     idempotency_key = serializer.validated_data["idempotency_key"]
 
     agent_from_key = _get_active_agent_by_api_key(request.headers.get("X-Agent-Key", ""))
     if not signed_request and agent_from_key is None:
+        has_signature_headers = bool(
+            request.headers.get("X-AutoRAG-Signature") or request.headers.get("X-AutoRAG-Timestamp")
+        )
         return Response(
             {
-                "detail": "Webhook requests must include a valid signature or agent API key.",
+                "detail": (
+                    "Webhook signature was invalid or expired."
+                    if has_signature_headers
+                    else "Webhook requests must include a valid signature or agent API key."
+                ),
                 "why_webhook_security": (
                     "Webhook endpoints must be locked down because an unauthenticated rebuild "
                     "endpoint could let attackers trigger expensive re-indexing jobs or target "
@@ -156,9 +174,20 @@ def rebuild_embeddings_webhook(request):
         "Webhook endpoints must require signatures or scoped credentials so outside systems "
         "cannot trigger rebuilds for the wrong agent or flood the platform with expensive jobs."
     )
+    if result.get("status") == "failed":
+        result["why_resilience"] = (
+            "Resilient AI systems need graceful failure modes so automation can surface a concrete reason, "
+            "stop safely, and retry only after the underlying issue is fixed."
+        )
     return Response(
         result,
-        status=status.HTTP_202_ACCEPTED if result.get("rebuild_in_progress") else status.HTTP_200_OK,
+        status=(
+            status.HTTP_202_ACCEPTED
+            if result.get("rebuild_in_progress")
+            else status.HTTP_400_BAD_REQUEST
+            if result.get("status") == "failed"
+            else status.HTTP_200_OK
+        ),
     )
 
 
@@ -269,4 +298,12 @@ class AgentViewSet(viewsets.ModelViewSet):
             trigger_source=serializer.validated_data["trigger_source"],
             idempotency_key=serializer.validated_data.get("idempotency_key", ""),
         )
-        return Response(result, status=status.HTTP_200_OK)
+        if result.get("status") == "failed":
+            result["why_resilience"] = (
+                "Resilient AI systems need graceful failure modes so operators can see whether the issue came "
+                "from missing documents, embedding dependencies, or another recoverable indexing problem."
+            )
+        return Response(
+            result,
+            status=status.HTTP_400_BAD_REQUEST if result.get("status") == "failed" else status.HTTP_200_OK,
+        )
