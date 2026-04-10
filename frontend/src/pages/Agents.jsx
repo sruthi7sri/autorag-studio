@@ -4,7 +4,9 @@ import api from '../lib/api'
 function Agents() {
   const [agents, setAgents] = useState([])
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
+  const [statusMessage, setStatusMessage] = useState('')
   const [form, setForm] = useState({
     name: '',
     description: '',
@@ -16,16 +18,27 @@ function Agents() {
   const [rebuildNotice, setRebuildNotice] = useState(null)
   const [oneTimeKey, setOneTimeKey] = useState(null)
 
-  const loadAgents = async () => {
+  const loadAgents = async ({ silent = false } = {}) => {
+    if (silent) {
+      setRefreshing(true)
+      setStatusMessage('Refreshing agents and latest embedding status...')
+    } else {
+      setLoading(true)
+    }
+
     try {
       const response = await api.get('/api/agents/')
       setAgents(response.data)
       setError('')
+      if (silent) {
+        setStatusMessage('Agents list refreshed.')
+      }
     } catch (err) {
       setError('Unable to load agents. Verify JWT login and backend availability.')
       console.error(err)
     } finally {
       setLoading(false)
+      setRefreshing(false)
     }
   }
 
@@ -44,6 +57,8 @@ function Agents() {
 
     setSaving(true)
     setError('')
+    setStatusMessage('Creating agent and generating one-time key...')
+
     try {
       const createRes = await api.post('/api/agents/', {
         name: form.name.trim(),
@@ -65,9 +80,11 @@ function Agents() {
         description: '',
         visibility: 'private',
       })
-      await loadAgents()
+      await loadAgents({ silent: true })
+      setStatusMessage(`Agent ${newAgent.name} created.`)
     } catch (err) {
       setError('Agent creation failed. Check backend auth and API health.')
+      setStatusMessage('')
       console.error(err)
     } finally {
       setSaving(false)
@@ -77,6 +94,8 @@ function Agents() {
   const handleRotate = async (agent) => {
     setRotatingId(agent.id)
     setError('')
+    setStatusMessage(`Regenerating API key for ${agent.name}...`)
+
     try {
       const response = await api.post(`/api/agents/${agent.id}/rotate-api-key/`)
       setOneTimeKey({
@@ -84,8 +103,10 @@ function Agents() {
         agentName: agent.name,
         source: 'rotated',
       })
+      setStatusMessage(`API key regenerated for ${agent.name}.`)
     } catch (err) {
       setError(`Failed to rotate API key for ${agent.name}.`)
+      setStatusMessage('')
       console.error(err)
     } finally {
       setRotatingId('')
@@ -96,6 +117,8 @@ function Agents() {
     setRebuildingId(agent.id)
     setRebuildNotice(null)
     setError('')
+    setStatusMessage(`Refreshing embeddings for ${agent.name}...`)
+
     try {
       const response = await api.post(`/api/agents/${agent.id}/rebuild-embeddings/`, {
         trigger_source: 'manual',
@@ -104,13 +127,14 @@ function Agents() {
         type: 'success',
         message: `Knowledge refreshed for ${agent.name}. ${response.data.embedding_count} embeddings rebuilt.`,
       })
-      await loadAgents()
+      await loadAgents({ silent: true })
     } catch (err) {
       const detail = err?.response?.data?.detail
       setRebuildNotice({
         type: 'error',
         message: detail || `Failed to refresh knowledge for ${agent.name}.`,
       })
+      setStatusMessage('')
       console.error(err)
     } finally {
       setRebuildingId('')
@@ -127,6 +151,12 @@ function Agents() {
           owner-scoped backend agent.
         </p>
       </header>
+
+      {statusMessage ? (
+        <div className="rounded-2xl border border-sky-300/40 bg-sky-500/10 p-4 text-sm text-sky-100">
+          {statusMessage}
+        </div>
+      ) : null}
 
       {oneTimeKey ? (
         <div className="rounded-3xl border border-amber-400/40 bg-amber-500/10 p-5 text-amber-100">
@@ -212,7 +242,7 @@ function Agents() {
             </div>
             <button
               type="submit"
-              className="w-full rounded-2xl border border-emerald-400/60 bg-emerald-500/10 px-4 py-3 text-xs font-semibold uppercase tracking-[0.3em] text-emerald-100"
+              className="w-full rounded-2xl border border-emerald-400/60 bg-emerald-500/10 px-4 py-3 text-xs font-semibold uppercase tracking-[0.3em] text-emerald-100 disabled:opacity-70"
               disabled={saving}
             >
               {saving ? 'Saving...' : 'Create Agent'}
@@ -225,22 +255,23 @@ function Agents() {
             <h3 className="font-display text-xl text-white">Your agents</h3>
             <button
               type="button"
-              onClick={loadAgents}
-              className="rounded-xl border border-slate-700/80 bg-slate-900/50 px-3 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-slate-200"
+              onClick={() => loadAgents({ silent: true })}
+              className="rounded-xl border border-slate-700/80 bg-slate-900/50 px-3 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-slate-200 disabled:opacity-70"
+              disabled={refreshing || loading}
             >
-              Refresh
+              {refreshing ? 'Refreshing...' : 'Refresh'}
             </button>
           </div>
 
           {loading ? (
             <div className="mt-4 rounded-2xl border border-slate-800/70 bg-slate-900/40 p-4 text-sm text-slate-300">
-              Loading agents...
+              Loading agents and latest state...
             </div>
           ) : null}
 
           {!loading && agents.length === 0 ? (
-            <div className="mt-4 rounded-2xl border border-slate-800/70 bg-slate-900/40 p-4 text-sm text-slate-300">
-              No agents yet. Create your first agent.
+            <div className="mt-4 rounded-2xl border border-dashed border-slate-700/70 bg-slate-900/40 p-4 text-sm text-slate-300">
+              No agents yet. Create one from the form and then generate a one-time key for runtime queries.
             </div>
           ) : null}
 
@@ -260,7 +291,7 @@ function Agents() {
                   <button
                     type="button"
                     onClick={() => handleRotate(agent)}
-                    className="rounded-xl border border-cyan-400/60 bg-cyan-500/10 px-3 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-cyan-100"
+                    className="rounded-xl border border-cyan-400/60 bg-cyan-500/10 px-3 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-cyan-100 disabled:opacity-70"
                     disabled={rotatingId === agent.id}
                   >
                     {rotatingId === agent.id ? 'Rotating...' : 'Regenerate key'}
@@ -268,12 +299,14 @@ function Agents() {
                 </div>
                 {agent.description ? (
                   <p className="mt-2 text-sm text-slate-300">{agent.description}</p>
-                ) : null}
+                ) : (
+                  <p className="mt-2 text-sm text-slate-500">No description provided.</p>
+                )}
                 <div className="mt-3 flex justify-end">
                   <button
                     type="button"
                     onClick={() => handleRefreshKnowledge(agent)}
-                    className="rounded-xl border border-amber-400/60 bg-amber-500/10 px-3 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-amber-100"
+                    className="rounded-xl border border-amber-400/60 bg-amber-500/10 px-3 py-2 text-xs font-semibold uppercase tracking-[0.2em] text-amber-100 disabled:opacity-70"
                     disabled={rebuildingId === agent.id}
                   >
                     {rebuildingId === agent.id ? 'Refreshing...' : 'Refresh Knowledge'}
