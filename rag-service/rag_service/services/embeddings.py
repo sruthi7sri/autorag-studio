@@ -48,7 +48,9 @@ class QueryEmbeddingService:
         except Exception as exc:  # pragma: no cover - dependency is environment specific
             raise EmbeddingDependencyError(
                 "Query embedding dependencies are unavailable. "
-                "Ensure sentence-transformers is installed and that huggingface-hub is pinned below 1.0."
+                "Install compatible packages with: "
+                "pip install --upgrade --force-reinstall "
+                "'sentence-transformers>=3.0,<4.0' 'huggingface-hub>=0.34,<1.0'."
             ) from exc
 
         try:
